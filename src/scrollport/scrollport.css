@@ -69,6 +69,8 @@
   box-sizing: border-box;
   border-bottom: 1px solid var(--sp-line);
   overflow: hidden;
+  /* `clip` clips like `hidden` but makes no scroll container, which keeps the layout of many cells cheap. */
+  overflow: clip;
   padding: 0 8px;
   white-space: nowrap;
   text-overflow: ellipsis;
