@@ -57,8 +57,9 @@ describe('VirtualGridTable native Find DOM', () => {
     const last = el.querySelector('[data-row="249"] .td')!
     expect(last.textContent).toBe('name249')
     expect(last.querySelectorAll('[inert], [hidden], [data-find-index]').length).toBe(0)
-    expect(last.querySelector('.sticky-surface')?.textContent).toBe('name249')
-    expect(last.querySelector('.sticky-surface')?.childNodes[0]?.textContent).toBe('name249')
+    // a plain cell holds its content directly. The first column of this table is not sticky, so it has no wrapper.
+    expect(last.querySelector('.sticky-surface')).toBeNull()
+    expect(last.firstElementChild?.textContent).toBe('name249')
     expect(el.querySelectorAll('.td').length).toBe(250 * 3)
   })
 
@@ -193,7 +194,7 @@ describe('VirtualGridTable native Find DOM', () => {
       cellRenders = 0
       const handle = el.querySelector('.resize-handle')!
       hover(handle, 'mouseover')
-      expect(el.querySelector('style')?.textContent).toContain('data-col="name"')
+      expect(el.querySelector('style[data-vgt-hover]')?.textContent).toContain('data-col="name"')
       hover(handle, 'mouseout')
       expect(cellRenders).toBeLessThan(20)
     })
@@ -204,13 +205,13 @@ describe('VirtualGridTable native Find DOM', () => {
       hover(el.querySelector('.resize-handle')!, 'mouseover')
       expect([...el.querySelectorAll('.td, .th')].map((node) => node.className).join('|')).toBe(before)
       expect(el.querySelectorAll('.col-resize-highlight')).toHaveLength(0)
-      expect(el.querySelectorAll('style')).toHaveLength(1)
+      expect(el.querySelectorAll('style[data-vgt-hover]')).toHaveLength(1)
     })
 
     it('scopes the highlight rule to header and body cells, not to data-col inside cell content', () => {
       render(table(data(5), true, { columns: counted }))
       hover(el.querySelector('.resize-handle')!, 'mouseover')
-      const rule = el.querySelector('style')?.textContent ?? ''
+      const rule = el.querySelector('style[data-vgt-hover]')?.textContent ?? ''
       expect(rule).toContain(':is(.th, .td)[data-col="name"]')
       const inner = document.createElement('span')
       inner.dataset.col = 'name'

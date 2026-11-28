@@ -47,6 +47,8 @@ type CellSpec<TData extends object> = {
   column: Column<TData, unknown>
   /** Class suffix for numeric, sticky and shadow state. */
   className: string
+  /** A sticky column keeps its clipping wrapper, because the cell itself shows the shadow outside its box. */
+  sticky: boolean
   style: CSSProperties
   renderNativeCell?: (row: Row<TData>) => ReactNode
 }
@@ -66,7 +68,6 @@ type BodyRowProps<TData extends object> = {
   /** Not read in the render. A change of the expanded state must render a memoised group row again. */
   isExpanded: boolean
   findEnabled: boolean
-  rowHeight: number
   layout: RowLayout<TData>
 }
 
@@ -78,7 +79,6 @@ function BodyRowImpl<TData extends object>({
   nativeStickySubheader,
   underOverlay,
   findEnabled,
-  rowHeight,
   layout,
 }: BodyRowProps<TData>) {
   let cellsByColumnId: Map<string, Cell<TData, unknown>> | undefined
@@ -88,13 +88,12 @@ function BodyRowImpl<TData extends object>({
       className={`grid-row body-row${isSubheader ? ' row-department' : ' row-user'}${
         nativeStickySubheader ? ' native-find-sticky-subheader' : ''
       }${underOverlay ? ' source-under-sticky-overlay' : ''}${isLast ? ' is-last-row' : ''}`}
-      style={{
-        gridTemplateColumns: layout.gridTemplateColumns,
-        ...(findEnabled ? { contentVisibility: 'auto', containIntrinsicSize: `${rowHeight}px` } : {}),
-      }}
+      // A native Find row has no inline style: the style sheet gives its flex layout, its content-visibility and the widths of its cells
+      // (`.native-find .body-row` and `columnWidthRules`). 5,000 rows then hold no per-row or per-cell style data.
+      style={findEnabled ? undefined : { gridTemplateColumns: layout.gridTemplateColumns }}
     >
       <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
-      <div aria-hidden="true" />
+      {findEnabled ? null : <div aria-hidden="true" />}
 
       {layout.cells.flatMap((spec) => {
         const { column, renderNativeCell } = spec
@@ -117,17 +116,24 @@ function BodyRowImpl<TData extends object>({
           ]
         }
 
+        const content = renderNativeCell ? renderNativeCell(row) : cell && flexRender(cell.column.columnDef.cell, cell.getContext())
+        // Native Find lays out every row, so each element counts. A plain cell holds its content directly: the wrapper would add
+        // one element and one layout box per cell (135,000 of them for 5,000 rows of the demo). Only sticky cells keep it.
+        const flat = findEnabled && !spec.sticky
         return [
           ...gap,
-          <div key={cell?.id ?? `${row.id}_${column.id}`} className={`td${spec.className}`} data-col={column.id} style={spec.style}>
-            <span className="sticky-surface">
-              {renderNativeCell ? renderNativeCell(row) : cell && flexRender(cell.column.columnDef.cell, cell.getContext())}
-            </span>
+          <div
+            key={cell?.id ?? `${row.id}_${column.id}`}
+            className={`td${spec.className}${flat ? ' td-flat' : ''}`}
+            data-col={column.id}
+            style={flat ? undefined : spec.style}
+          >
+            {flat ? content : <span className="sticky-surface">{content}</span>}
           </div>,
         ]
       })}
 
-      <div aria-hidden="true" />
+      {findEnabled ? null : <div aria-hidden="true" />}
       <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" />
     </div>
   )
@@ -138,6 +144,16 @@ const BodyRow = memo(BodyRowImpl) as typeof BodyRowImpl
 
 /** Escape a value for a double-quoted CSS string. */
 const cssString = (value: string): string => value.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\a ')
+
+/**
+ * The widths of the body cells of a native Find table, as one rule for each column. A body row is a flex row: child 1 is the start
+ * edge, the cells follow it in column order, and the end edge comes last. The header row stays a grid with the same widths.
+ * A rule for a cell position, not for a cell, so a width change is one style sheet change and no row is rendered again.
+ */
+function columnWidthRules(instanceId: string, sizes: readonly number[]): string {
+  const scope = `[data-vgt="${cssString(instanceId)}"] .native-find .body-row > :nth-child`
+  return sizes.map((size, index) => `${scope}(${index + 2}){width:${size}px}`).join('')
+}
 
 type VirtualGridTableProps<TData extends object> = {
   tableId: string
@@ -521,6 +537,7 @@ export function VirtualGridTable<TData extends object>({
           index,
           gap: gapBefore(position) > 0,
           column,
+          sticky: Boolean(meta.sticky),
           className: `${meta.numeric ? ' cell-numeric' : ''}${meta.sticky ? ' sticky-col' : ''}${
             meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
           }`,
@@ -633,8 +650,9 @@ export function VirtualGridTable<TData extends object>({
       {highlightedResizeColumnId ? (
         // One rule for the whole table: a hover or resize does not touch the class of any cell.
         // Only the table's own header and body cells match, not an element with a data-col attribute inside a cell.
-        <style>{`[data-vgt="${cssString(instanceId)}"] :is(.th, .td)[data-col="${cssString(highlightedResizeColumnId)}"] { box-shadow: inset -2px 0 0 #2f60d8; }`}</style>
+        <style data-vgt-hover>{`[data-vgt="${cssString(instanceId)}"] :is(.th, .td)[data-col="${cssString(highlightedResizeColumnId)}"] { box-shadow: inset -2px 0 0 #2f60d8; }`}</style>
       ) : null}
+      {findEnabled ? <style data-vgt-widths>{columnWidthRules(instanceId, rowLayout.cells.map((spec) => spec.column.getSize()))}</style> : null}
       <div
         className={`table-inner${findEnabled ? ' native-find' : ''}`}
         ref={tableInnerRef}
@@ -642,6 +660,7 @@ export function VirtualGridTable<TData extends object>({
           {
             width: `max(${totalColWidth + edgeGutter * 2}px, 100%)`,
             '--vgt-row-height': `${rowHeight}px`,
+            '--vgt-edge-width': `${edgeGutter}px`,
             '--vgt-header-height': `${rowHeight * table.getHeaderGroups().length}px`,
           } as CSSProperties
         }
@@ -793,7 +812,6 @@ export function VirtualGridTable<TData extends object>({
               underOverlay={showStickySubheaderOverlay && rowIsSubheader && row.id === activeStickySubheaderId}
               isExpanded={row.getIsExpanded()}
               findEnabled={findEnabled}
-              rowHeight={rowHeight}
               layout={rowLayout}
             />
           )

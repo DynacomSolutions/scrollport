@@ -8,13 +8,15 @@ The project has a React grid demo and a TanStack table demo. Run `npm ci`, then 
 
 `NativeFindGrid` places the real cell elements directly in groups of up to 250 rows. Each populated cell contains one text node. The grid reveals groups near the viewport. Off-screen groups use `hidden="until-found"`, which the browser treats as `content-visibility: hidden`. Groups that are shown use `content-visibility: auto`. The 100,000-row demo has 400 groups and 600,000 cells.
 
-With `nativeFind` enabled in table mode, `VirtualGridTable` renders the current row model and all visible columns. Filters and collapsed groups limit which rows enter that model. The table applies `content-visibility: auto` to individual rows. Find uses the text from the real cell renderers, including links and formatted text. The browser results are in "Limits and evidence".
+With `nativeFind` enabled in table mode, `VirtualGridTable` renders the current row model and all visible columns. Filters and collapsed groups limit which rows enter that model. The table applies `content-visibility: auto` to individual rows, from the style sheet. Find uses the text from the real cell renderers, including links and formatted text. The browser results are in "Limits and evidence".
 
 Each row is a memoised component. A hover on a column handle, a sort hover or a resize drag does not render the cells of every row again. The column highlight is one style rule for the whole table. In this mode a column resize applies when the user releases the handle. The release changes the column widths, so it renders every row once. During the drag the column keeps its old width.
 
 A memoised row renders again only when its row data, the columns or its row state change. A cell renderer must therefore not read state from outside, such as a ref, a module variable or `table.options.meta`. When such state changes, create the `columns` array again.
 
-The table sets `--vgt-row-height` and `--vgt-header-height` on `.table-inner`. The height of a row and the offset of a sticky department row come from these values and from the `rowHeight` prop.
+In native Find mode the table keeps the DOM small, because the browser lays out the text of every row when Find runs. A body row is a flex row of fixed-width cells, and the widths come from one style sheet rule for each column (`style[data-vgt-widths]`). A body row and a plain cell have no inline style. A plain cell holds its content directly. Only sticky cells keep the `.sticky-surface` wrapper, because their shadow lies outside the cell. The header row stays a grid with the same widths. The test file `src/find-cost.test.tsx` fails when a body row holds more elements than its budget.
+
+The table sets `--vgt-row-height`, `--vgt-edge-width` and `--vgt-header-height` on `.table-inner`. The height of a row and the offset of a sticky department row come from these values and from the `rowHeight` prop.
 
 With `nativeFind` enabled, `displayMode="auto"` selects the table even at narrow widths. On narrow screens, scroll horizontally to see other columns. Explicit `displayMode="card"` uses virtualised card groups, so Find covers only the cards currently in the DOM. With `nativeFind` disabled, table mode uses row and column virtualisation.
 

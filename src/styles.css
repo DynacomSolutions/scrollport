@@ -579,6 +579,43 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Native Find lays out every row, so a body row is a flex row of fixed-width cells: it costs less than a grid row, and 5,000 rows
+ * have 135,000 cells. The widths come from `columnWidthRules`. The row and its cells keep no inline style. The rows outside the view
+ * skip layout and paint (content-visibility), and the browser lays them out when Find needs their text.
+ */
+.table-inner.native-find .body-row {
+  display: flex;
+  content-visibility: auto;
+  contain-intrinsic-size: var(--vgt-row-height, 46px);
+}
+
+.table-inner.native-find .body-row > .td {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.table-inner.native-find .body-row > .edge-col {
+  flex: none;
+  width: var(--vgt-edge-width, 0px);
+}
+
+/*
+ * A flat native Find cell has no .sticky-surface wrapper, so the cell itself does the job of the wrapper.
+ * overflow: clip clips like overflow: hidden but makes no scroll container, which keeps the layout of 5,000 rows cheap.
+ */
+.td-flat {
+  gap: 0.5rem;
+  justify-content: flex-start;
+  overflow: hidden;
+  overflow: clip;
+}
+
+.td-flat.cell-numeric {
+  justify-content: flex-end;
+}
+
 .cell-numeric {
   min-width: max-content;
   justify-content: flex-end;
