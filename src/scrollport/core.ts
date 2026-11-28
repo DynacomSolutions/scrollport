@@ -634,18 +634,20 @@ export function createNativeFind(options: NativeFindImplementationOptions): Nati
     }
   }
 
+  // Browser Find moves the selection on each match, and the selection then fires `selectionchange` on each key of a query.
+  // The handler exists only when the caller asks for the active row. It reads the anchor and walks up from it. It never builds the
+  // text of the selection, which can be long, and it never reads layout.
   const onSelectionChange = () => {
     const selection = doc.getSelection()
     const node = selection?.anchorNode
-    const selectedText = selection?.toString() ?? ''
-    if (!selection || !node || !selectedText) return
+    if (!selection || !node || selection.isCollapsed) return
     const element = node instanceof Element ? node : node.parentElement
     const cell = element?.closest<HTMLElement>('.sp-cell, .td, [data-row]')
     if (!cell || !host.contains(cell)) return
     const row = actualRow(cell)
     if (row !== null && row < rowCount) onActiveRow?.(row)
   }
-  doc.addEventListener('selectionchange', onSelectionChange)
+  if (onActiveRow) doc.addEventListener('selectionchange', onSelectionChange)
   let destroyed = false
 
   const sourceLines = (row: number): string[][] =>
