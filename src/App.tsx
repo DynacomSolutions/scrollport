@@ -176,7 +176,9 @@ function highlightText(text: string, query: string): ReactNode {
     parts.push(<IndexedText key={`t${cursor}`} text={source.slice(cursor)} />)
   }
 
-  return parts.length > 0 ? parts : <IndexedText text={source} />
+  // One inline wrapper keeps the text and the marks in one inline formatting context. Without it, a flex parent
+  // makes every piece its own flex item, and native Find cannot match text across the pieces.
+  return parts.length > 0 ? <span className="cell-text">{parts}</span> : <IndexedText text={source} />
 }
 
 function uniqueSorted(values: string[]): string[] {
