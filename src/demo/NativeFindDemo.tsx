@@ -21,8 +21,8 @@ export default function NativeFindDemo() {
       <h1>Scrollport demo</h1>
       <section className="demo-box">
         <p>
-          This grid has 100000 rows, but the page draws only the rows in view. The text of every row sits in a hidden index, so the browser find bar
-          reaches all rows.
+          This grid has 100000 rows, but the page draws only the rows near the view. The text of every other row sits in a hidden index, so the
+          browser find bar reaches all rows. A match in the index turns its rows into real cells, and the browser highlight lies on them.
         </p>
         <ol>
           <li>Press Ctrl+F (Cmd+F on macOS).</li>
