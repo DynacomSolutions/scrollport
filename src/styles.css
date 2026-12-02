@@ -825,23 +825,37 @@ body {
   display: flex;
   align-items: center;
   gap: 0.55rem;
+  min-width: 0;
+  width: 100%;
 }
 
 .user-cell img {
   width: 22px;
   height: 22px;
+  flex-shrink: 0;
   border-radius: 3px;
   object-fit: cover;
   border: 1px solid #cfd2d8;
 }
 
+.user-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.25;
+}
+
 .user-primary {
   font-weight: 500;
+  white-space: nowrap;
+  margin-right: 100%;
 }
 
 .user-secondary {
   font-size: 0.75rem;
   color: #7c828d;
+  white-space: nowrap;
 }
 
 .pill {

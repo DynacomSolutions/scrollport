@@ -55,7 +55,7 @@ type VirtualGridTableProps<TData extends object> = {
    * matching the cell text exactly. Works in table mode, not in card mode. Columns use their pixel `size` (no flexible tracks).
    */
   nativeFind?: boolean
-  /** Called with the find index when it is ready and with `null` when it is gone. Pass a stable function. */
+  /** Called with the find index when it is ready and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
   /** Start with every group row expanded when the user has no saved state. */
   defaultExpanded?: boolean
@@ -362,8 +362,9 @@ export function VirtualGridTable<TData extends object>({
     [viewFirst, viewLast, rows.length],
   )
   // The columns that the real rows in view draw: the index keeps the text of the other columns.
-  const renderKey = renderIndices.join(',')
-  const realCells = useMemo(() => (findEnabled ? renderIndices : null), [findEnabled, renderKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const allColumnsRendered = renderIndices.length === visibleColumns.length
+  const renderKey = allColumnsRendered ? '' : renderIndices.join(',')
+  const realCells = useMemo(() => (findEnabled && !allColumnsRendered ? renderIndices : null), [findEnabled, allColumnsRendered, renderKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const { find: findCore, realBands, pin } = useFindIndex(tableInnerRef, {
     enabled: findEnabled,
     realCells,

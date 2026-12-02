@@ -304,19 +304,18 @@ describe('VirtualGridTable with native find', () => {
   })
 
   describe('beforematch swaps the hit band into real rows', () => {
-    it('draws the rows of the band at once and clears the index copy on the next frame', async () => {
+    it('draws the rows of the band and clears the index copy synchronously on beforematch', async () => {
       withFind(people(5000))
       expect(el.querySelector('[data-row="3001"]')).toBeNull()
       expect(chunk(300).textContent?.split('\n')[1]).toContain('name3001')
       hit(300)
       expect(el.querySelector('[data-row="3001"]')?.textContent).toContain('name3001')
-      // Chunk text stays intact during beforematch for Chrome active range.
-      expect(chunk(300).textContent?.split('\n')[1]).toContain('name3001')
+      expect(chunk(300).textContent).toBe('\n'.repeat(9)) // the text left the index immediately
       await settle()
-      expect(chunk(300).textContent!.replace(/\t/g, '')).toBe('\n'.repeat(9)) // the text left the index
+      expect(chunk(300).getAttribute('hidden')).toBe('until-found')
     })
 
-    it('puts the real band between its neighbours in the DOM, so Next and Back keep the row order', async () => {
+    it('places the real band after its chunk on forward hits and before its chunk on backward hits', async () => {
       withFind(people(5000))
       await hitAndSettle(300)
       const orderOf = (band: number) => {
@@ -329,7 +328,6 @@ describe('VirtualGridTable with native find', () => {
         return order
       }
       expect(orderOf(300)).toEqual(['c299', 'c300', 'rows300', 'c301'])
-      // Stepping backward from band 300 to band 299 places rows299 before c299.
       await hitAndSettle(299)
       expect(orderOf(299)).toEqual(['c298', 'rows299', 'c299', 'c300'])
     })
@@ -481,9 +479,10 @@ describe('VirtualGridTable with native find', () => {
     expect(find!.audit('group closed')).toMatchObject({ expected: 0, total: 0 })
   })
 
-  it('has no column in the index that the real row does not draw (all columns are real)', () => {
+  it('has no column in the index and creates no per-row chunks when all columns are real', () => {
     withFind(people(30))
     expect(el.querySelector('[data-row="1"]')?.querySelectorAll('.td')).toHaveLength(3)
+    expect(el.querySelectorAll('[data-sp-row]')).toHaveLength(0)
   })
 
   it('shows the overlay of a sticky group row to the find bar as inert, so it adds no match', () => {

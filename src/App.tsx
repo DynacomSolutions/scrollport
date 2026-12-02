@@ -674,10 +674,10 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
           ) : (
             <div className="user-cell">
               <img src={row.original.avatarUrl} alt="" loading="lazy" />
-              <div>
-                <div className="user-primary">{highlightText(`@${row.original.username}`, rawQuery)}</div>
+              <div className="user-text">
+                <span className="user-primary">{highlightText(`@${row.original.username}`, rawQuery)}</span>
                 {' '}
-                <div className="user-secondary">{highlightText(row.original.fullName, rawQuery)}</div>
+                <span className="user-secondary">{highlightText(row.original.fullName, rawQuery)}</span>
               </div>
             </div>
           ),

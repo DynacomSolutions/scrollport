@@ -95,10 +95,14 @@ describe('App cell parity and highlightText', () => {
     expect(groupAudit.total).toBe(groupAudit.expectedOccurrences)
     expect(rangeOfHit(groupRow, groupQuery.toLowerCase(), 0)?.toString().toLowerCase()).toBe(groupQuery.toLowerCase())
 
-    // User row DOM text matches meta.findText ("@<username> <fullName>").
+    // User row keeps username and full name as inline spans inside .user-text matching meta.findText.
     const userRow = el.querySelector<HTMLElement>('.row-user[data-row]')!
-    const handle = userRow.querySelector('.user-primary')!.textContent!
-    const fullName = userRow.querySelector('.user-secondary')!.textContent!
+    const primaryEl = userRow.querySelector('.user-primary')!
+    const secondaryEl = userRow.querySelector('.user-secondary')!
+    expect(primaryEl.tagName).toBe('SPAN')
+    expect(secondaryEl.tagName).toBe('SPAN')
+    const handle = primaryEl.textContent!
+    const fullName = secondaryEl.textContent!
     const userQuery = `${handle} ${fullName}`
     const userAudit = findTest!.check(userQuery)
     expect(userAudit.expected).toBeGreaterThan(0)
