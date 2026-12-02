@@ -32,6 +32,7 @@
 
 /* A real row: one text cell per column, at the same x as the tab stops of the hidden index. */
 .sp-row {
+  position: relative;
   display: flex;
   box-sizing: border-box;
   border-bottom: 1px solid var(--sp-line);

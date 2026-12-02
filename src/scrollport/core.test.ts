@@ -3,14 +3,18 @@ import {
   chunkCount,
   chunkOfRow,
   chunksOfQuery,
+  cleanCell,
   cleanLine,
   createNativeFind,
   hitOfSelection,
   rangeOfHit,
+  realLine,
   rowAtOffset,
   rowsOfChunk,
   type NativeFind,
+  type NativeFindBase,
   type NativeFindOptions,
+  type NativeFindSource,
 } from './core'
 
 describe('chunk maths', () => {
@@ -40,8 +44,17 @@ describe('chunk maths', () => {
     expect(rowAtOffset(text, 12, 300)).toBe(302)
   })
 
-  it('removes line breaks from row text', () => {
+  it('removes line breaks and tabs cleanly', () => {
     expect(cleanLine('a\r\nb\nc')).toBe('a b c')
+    expect(cleanCell('a\tb\r\nc')).toBe('a b c')
+    expect(cleanLine(null as unknown as string)).toBe('')
+    expect(cleanCell(undefined as unknown as string)).toBe('')
+  })
+
+  it('clears only rendered columns in realLine and keeps tab boundaries', () => {
+    expect(realLine('c0\tc1\tc2\tc3', [0, 2])).toBe('\tc1\t\tc3')
+    expect(realLine('c0\tc1\tc2', null)).toBe('')
+    expect(realLine('c0\tc1', [-1, 5, 1])).toBe('c0\t')
   })
 })
 
@@ -63,8 +76,8 @@ describe('chunksOfQuery', () => {
 
 describe('hitOfSelection and rangeOfHit (Firefox holds the hit in the selection)', () => {
   const chunkText = 'alpha\tfoo foo\nbeta\tbar foo\ngamma'
-  const rangeIn = (offset: number, len: number) => {
-    const node = document.createTextNode(chunkText)
+  const rangeIn = (text: string, offset: number, len: number) => {
+    const node = document.createTextNode(text)
     document.body.append(node)
     const r = document.createRange()
     r.setStart(node, offset)
@@ -73,19 +86,29 @@ describe('hitOfSelection and rangeOfHit (Firefox holds the hit in the selection)
   }
 
   it('gives the query, the row, and which match of the row it is', () => {
-    expect(hitOfSelection(rangeIn(chunkText.indexOf('foo'), 3), chunkText, 10)).toEqual({ query: 'foo', row: 10, nth: 0 })
-    expect(hitOfSelection(rangeIn(chunkText.indexOf('foo', 10), 3), chunkText, 10)).toEqual({ query: 'foo', row: 10, nth: 1 })
-    expect(hitOfSelection(rangeIn(chunkText.lastIndexOf('foo'), 3), chunkText, 10)).toEqual({ query: 'foo', row: 11, nth: 0 })
+    expect(hitOfSelection(rangeIn(chunkText, chunkText.indexOf('foo'), 3), chunkText, 10)).toEqual({ query: 'foo', row: 10, nth: 0 })
+    expect(hitOfSelection(rangeIn(chunkText, chunkText.indexOf('foo', 10), 3), chunkText, 10)).toEqual({ query: 'foo', row: 10, nth: 1 })
+    expect(hitOfSelection(rangeIn(chunkText, chunkText.lastIndexOf('foo'), 3), chunkText, 10)).toEqual({ query: 'foo', row: 11, nth: 0 })
+  })
+
+  it('counts matches in already-real columns when fullRowText is supplied (partial-column bands)', () => {
+    const fullRow = 'foo one\tfoo two\tbar foo baz foo'
+    const partial = realLine(fullRow, [0, 1]) // '\t\tbar foo baz foo'
+    const firstInCol2 = partial.indexOf('foo')
+    const secondInCol2 = partial.indexOf('foo', firstInCol2 + 3)
+    expect(hitOfSelection(rangeIn(partial, firstInCol2, 3), partial, 7, fullRow)).toEqual({ query: 'foo', row: 7, nth: 2 })
+    expect(hitOfSelection(rangeIn(partial, secondInCol2, 3), partial, 7, fullRow)).toEqual({ query: 'foo', row: 7, nth: 3 })
   })
 
   it('ignores a collapsed range and a range that spans a tab or a line break', () => {
-    expect(hitOfSelection(rangeIn(2, 0), chunkText, 0)).toBeNull()
-    expect(hitOfSelection(rangeIn(3, 4), chunkText, 0)).toBeNull()
+    expect(hitOfSelection(rangeIn(chunkText, 2, 0), chunkText, 0)).toBeNull()
+    expect(hitOfSelection(rangeIn(chunkText, 3, 4), chunkText, 0)).toBeNull()
   })
 
-  it('finds the same match in the real cells of the row', () => {
+  it('finds the same match in the real cells of the row and skips inert elements and row chunks', () => {
     const row = document.createElement('div')
-    row.innerHTML = '<div>alpha</div><div>foo <mark>foo</mark></div><div>x</div>'
+    row.innerHTML =
+      '<div><span inert>foo</span>alpha</div><div>foo <mark>foo</mark></div><div>x</div><div data-sp-chunk="0" data-sp-row="0">foo</div>'
     document.body.append(row)
     const second = rangeOfHit(row, 'foo', 1)!
     expect(second.toString()).toBe('foo')
@@ -104,7 +127,7 @@ describe('createNativeFind', () => {
   let host: HTMLDivElement
   let find: NativeFind
   const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
-  const chunk = (k: number) => host.querySelector<HTMLElement>(`[data-sp-chunk="${k}"]`)
+  const chunk = (k: number) => host.querySelector<HTMLElement>(`[data-sp-chunk="${k}"]:not([data-sp-row])`)
   const select = (k: number, needle: string) => {
     const node = chunk(k)!.firstChild as Text
     const at = node.data.indexOf(needle)
@@ -112,24 +135,26 @@ describe('createNativeFind', () => {
     document.dispatchEvent(new Event('selectionchange'))
   }
   /** What a caller does for a real band: draw its rows in the band host. */
-  const drawBand = (k: number) => {
-    const [first, end] = rowsOfChunk(k, ROWS, PER)
+  const drawBand = (k: number, cells: readonly number[] | null = null, rowCells: (i: number) => readonly string[] = (i) => text(i).split('\t')) => {
+    const [first, end] = rowsOfChunk(k, find.rowCount, find.rowsPerChunk)
     const h = find.bandHost(k)
     h.replaceChildren()
     for (let i = first; i < end; i++) {
       const r = document.createElement('div')
       r.setAttribute('data-row', String(i))
-      for (const cell of text(i).split('\t')) {
+      const all = rowCells(i)
+      const cols = cells ?? all.map((_, idx) => idx)
+      for (const idx of cols) {
         const c = document.createElement('span')
-        c.textContent = cell
+        c.textContent = all[idx] ?? ''
         r.append(c)
       }
       h.append(r)
     }
   }
   const real = (bands: number[]) => {
-    find.setRealBands(bands)
     for (const k of bands) drawBand(k)
+    find.setRealBands(bands)
   }
 
   beforeEach(() => {
@@ -146,8 +171,37 @@ describe('createNativeFind', () => {
     vi.restoreAllMocks()
   })
 
-  const make = (extra: Partial<NativeFindOptions> = {}) =>
-    (find = createNativeFind({ host, rowCount: ROWS, rowHeight: RH, getRowText: text, rowsPerChunk: PER, ...extra }))
+  const make = (extra: Partial<NativeFindBase> & Partial<NativeFindSource> = {}) => {
+    const source: NativeFindSource = extra.getRowCells
+      ? { getRowCells: extra.getRowCells }
+      : { getRowText: extra.getRowText ?? text }
+    const base: NativeFindBase = { host, rowCount: ROWS, rowHeight: RH, rowsPerChunk: PER, ...extra }
+    return (find = createNativeFind({ ...base, ...source } as NativeFindOptions))
+  }
+
+  it('rejects non-positive or non-integer rowsPerChunk', () => {
+    expect(() => make({ rowsPerChunk: 0 })).toThrow(RangeError)
+    expect(() => make({ rowsPerChunk: -5 })).toThrow(RangeError)
+    expect(() => make({ rowsPerChunk: 2.5 })).toThrow(RangeError)
+  })
+
+  it('handles rowCount === 0 and empty or null cells cleanly', () => {
+    make({ rowCount: 0, rowsPerChunk: 10 })
+    expect(find.chunkCount).toBe(0)
+    expect(find.attachedChunks).toBe(0)
+    find.setRealBands([0])
+    expect(find.realBands.size).toBe(0)
+    expect(find.audit('anything')).toMatchObject({ expected: 0, findable: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
+    find.reset()
+    find.destroy()
+
+    make({
+      rowCount: 3,
+      rowsPerChunk: 10,
+      getRowCells: (i) => (i === 0 ? ['', '', ''] : [null as unknown as string, undefined as unknown as string, `val${i}`]),
+    })
+    expect(find.audit('val1')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+  })
 
   it('puts the text of all rows in the DOM, one line per row, in hidden chunks', () => {
     make()
@@ -204,12 +258,13 @@ describe('createNativeFind', () => {
   })
 
   describe('beforematch', () => {
-    const fire = (k: number) => {
-      chunk(k)!.removeAttribute('hidden') // the browser shows the chunk before it fires beforematch
-      chunk(k)!.dispatchEvent(new Event('beforematch', { bubbles: true }))
+    const fire = (target: HTMLElement | number) => {
+      const el = typeof target === 'number' ? chunk(target)! : target
+      el.removeAttribute('hidden') // the browser shows the chunk before it fires beforematch
+      el.dispatchEvent(new Event('beforematch', { bubbles: true }))
     }
 
-    it('calls onReveal with the band while the event runs, and the band can be swapped in the same call', () => {
+    it('keeps chunk text intact during Chrome beforematch so active range does not collapse, then clears and re-hides on next frame', async () => {
       const seen: string[] = []
       make({
         onReveal: (band, first, end) => {
@@ -217,17 +272,96 @@ describe('createNativeFind', () => {
           real([band])
         },
       })
+      const node = chunk(4)!.firstChild as Text
+      const matchStart = node.data.indexOf('needle')
+      const activeRange = document.createRange()
+      activeRange.setStart(node, matchStart)
+      activeRange.setEnd(node, matchStart + 6)
+      // Simulate Chrome: selection is empty, browser holds an internal match range on node.
+      document.getSelection()!.removeAllRanges()
+
       fire(4)
       expect(seen).toEqual(['4:400-500'])
+      expect(find.bandHost(4).querySelector('[data-row="450"]')?.textContent).toContain('needle')
+      // Active match range inside chunk(4) must stay uncollapsed during the beforematch turn.
+      expect(activeRange.collapsed).toBe(false)
+      expect(activeRange.toString()).toBe('needle')
+      expect(chunk(4)!.hasAttribute('hidden')).toBe(false)
+
+      await frame()
+      expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
       expect((chunk(4)!.firstChild as Text).data).toBe('\n'.repeat(99))
-      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [] })
+      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
+    })
+
+    it('orders bandHost after chunk on Find Next and before chunk on Find Back (Shift+Enter)', async () => {
+      make({
+        onReveal: (band) => {
+          real([band])
+        },
+      })
+      const orderAround = (k: number) =>
+        [...host.children]
+          .map((e) => {
+            const c = e.getAttribute('data-sp-chunk')
+            const h = e.getAttribute('data-sp-rows')
+            if (c !== null && Math.abs(Number(c) - k) <= 1) return `c${c}`
+            if (h !== null && Number(h) === k) return `h${h}`
+            return null
+          })
+          .filter(Boolean)
+
+      // Forward hit on band 4 -> host sits after chunk 4.
+      fire(4)
+      await frame()
+      expect(orderAround(4)).toEqual(['c3', 'c4', 'h4', 'c5'])
+
+      // Forward hit on band 5 -> host sits after chunk 5.
+      fire(5)
+      await frame()
+      expect(orderAround(5)).toEqual(['c4', 'c5', 'h5', 'c6'])
+
+      // Backward hit from band 5 to band 4 -> host sits before chunk 4 so Find Back enters h4.
+      fire(4)
+      await frame()
+      expect(orderAround(4)).toEqual(['c3', 'h4', 'c4', 'c5'])
+
+      // Explicit Shift+Enter before wrap-around hit on band 9 -> host sits before chunk 9.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }))
+      fire(9)
+      await frame()
+      expect(orderAround(9)).toEqual(['c8', 'h9', 'c9'])
+    })
+
+    it('handles same-frame rapid hits by restoring hidden="until-found" synchronously when a band is unpinned', async () => {
+      const seen: number[] = []
+      make({
+        onReveal: (band) => {
+          seen.push(band)
+          real([band])
+        },
+      })
+      // Hit band 4, then hit band 7 in the same frame before requestAnimationFrame fires.
+      fire(4)
+      expect(chunk(4)!.hasAttribute('hidden')).toBe(false)
+      fire(7)
+      // Band 4 is no longer real: its chunk must immediately regain hidden="until-found" and full text.
+      expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
+      expect((chunk(4)!.firstChild as Text).data.split('\n')[50]).toBe('row 450\tneedle')
+      // Jumping back to band 4 in the same frame still triggers beforematch and reveals band 4.
+      fire(4)
+      expect(seen).toEqual([4, 7, 4])
+      expect(find.realBands.has(4)).toBe(true)
+      expect(chunk(7)!.getAttribute('hidden')).toBe('until-found')
+      await frame()
+      expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
+      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
     })
 
     it('hides the chunk again in the next frame, so its text is never shown', async () => {
       make({ onReveal: (band) => real([band]) })
       fire(7)
       expect(chunk(7)!.hasAttribute('hidden')).toBe(false)
-      await frame()
       await frame()
       expect(chunk(7)!.getAttribute('hidden')).toBe('until-found')
     })
@@ -241,10 +375,13 @@ describe('createNativeFind', () => {
       expect(onReveal).not.toHaveBeenCalled()
     })
 
-    it('moves the Firefox selection onto the same match in the real cell', () => {
+    it('moves the Firefox selection onto the same match in the real cell and scrolls it into view', () => {
+      const scrollSpy = vi.fn()
       make({
         onReveal: (band) => {
           real([band])
+          const cell = find.bandHost(band).querySelector('[data-row="450"] span:last-child')!
+          cell.scrollIntoView = scrollSpy
         },
       })
       const node = chunk(4)!.firstChild as Text
@@ -254,6 +391,71 @@ describe('createNativeFind', () => {
       const sel = document.getSelection()!
       expect(sel.toString()).toBe('needle')
       expect(sel.anchorNode?.parentElement?.closest('[data-row]')?.getAttribute('data-row')).toBe('450')
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    })
+  })
+
+  describe('partial-column bands', () => {
+    const rowCells = (i: number) => [`tag a${i}`, `tag b${i}`, `tag c${i}`, `tag d${i} tag`]
+
+    it('places hidden off-screen columns inside each row in ascending row order and audits cleanly', () => {
+      make({ rowCount: 30, rowsPerChunk: 10, getRowCells: rowCells })
+      drawBand(0, [0, 1], rowCells)
+      find.setRealBands([0], [0, 1])
+
+      // Verify ascending row order in document tree across real cells and hidden per-row chunks.
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+      const visitedRows: number[] = []
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const el = (n as Text).parentElement!
+        const rowChunk = el.closest<HTMLElement>('[data-sp-row]')
+        const realRow = el.closest<HTMLElement>('[data-row]')
+        if (rowChunk) visitedRows.push(Number(rowChunk.getAttribute('data-sp-row')))
+        else if (realRow) visitedRows.push(Number(realRow.getAttribute('data-row')))
+      }
+      expect(visitedRows.length).toBeGreaterThan(20)
+      for (let i = 1; i < visitedRows.length; i++) {
+        expect(visitedRows[i]).toBeGreaterThanOrEqual(visitedRows[i - 1])
+      }
+
+      for (const q of ['tag', 'a0', 'c9', 'd3', 'a25']) {
+        const a = find.audit(q)
+        expect([a.missing, a.duplicates, a.extra, a.corrupt], q).toEqual([[], [], [], []])
+        expect(a.total, q).toBe(a.expectedOccurrences)
+      }
+    })
+
+    it('selects the exact off-screen column in Firefox when earlier rendered columns also match', () => {
+      const scrollSpy = vi.fn()
+      make({
+        rowCount: 30,
+        rowsPerChunk: 10,
+        getRowCells: rowCells,
+        onReveal: (band) => {
+          drawBand(band, null, rowCells)
+          const rowEl = find.bandHost(band).querySelector('[data-row="4"]')!
+          rowEl.children[3].scrollIntoView = scrollSpy
+          find.setRealBands([0], [0, 1], [band])
+        },
+      })
+      drawBand(0, [0, 1], rowCells)
+      find.setRealBands([0], [0, 1])
+
+      // Select the last "tag" in column 3 of row 4 inside its per-row hidden chunk.
+      const rowChunk = host.querySelector<HTMLElement>('[data-sp-chunk="0"][data-sp-row="4"]')!
+      const node = rowChunk.firstChild as Text
+      const at = node.data.lastIndexOf('tag')
+      document.getSelection()!.setBaseAndExtent(node, at, node, at + 3)
+      rowChunk.removeAttribute('hidden')
+      rowChunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
+
+      const sel = document.getSelection()!
+      expect(sel.toString()).toBe('tag')
+      const matchedCell = sel.anchorNode!.parentElement!
+      const rowEl = matchedCell.closest('[data-row="4"]')!
+      expect(Array.from(rowEl.children).indexOf(matchedCell)).toBe(3)
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+      expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
     })
   })
 
@@ -270,12 +472,20 @@ describe('createNativeFind', () => {
       expect(chunk(4)).not.toBeNull()
     })
 
-    it('keeps the chunk of a real band, so the order of the rows holds', () => {
+    it('keeps the chunk of a real band, updates incrementally without moving unrelated chunks, and keeps row order', () => {
       make()
       real([1])
       select(4, 'needle')
       expect(find.attachedChunks).toBe(2)
       expect(chunk(1)).not.toBeNull()
+
+      // Switch real bands from [1] to [2, 6] while staying in sparse mode.
+      const chunk4Before = chunk(4)
+      real([2, 6])
+      expect(chunk(4)).toBe(chunk4Before)
+      expect(find.attachedChunks).toBe(3) // 2, 4, 6
+      const order = [...host.children].map((e) => e.getAttribute('data-sp-chunk') ?? `h${e.getAttribute('data-sp-rows')}`)
+      expect(order).toEqual(['2', 'h2', '4', '6', 'h6'])
     })
 
     it('reports the row of a match in a real cell', () => {
@@ -318,6 +528,26 @@ describe('createNativeFind', () => {
       const order = [...host.querySelectorAll('[data-sp-chunk]')].map((e) => e.getAttribute('data-sp-chunk'))
       expect(order).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
     })
+
+    it('resets sparse mode on Ctrl+F and Cmd+F so a new query can match detached chunks', () => {
+      const onReset = vi.fn()
+      make({ onReset })
+      select(4, 'needle')
+      expect(find.mode).toBe('sparse')
+      expect(find.attachedChunks).toBe(1)
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true }))
+      expect(find.mode).toBe('full')
+      expect(find.attachedChunks).toBe(10)
+      expect(onReset).toHaveBeenCalledTimes(1)
+
+      select(4, 'needle')
+      expect(find.mode).toBe('sparse')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true }))
+      expect(find.mode).toBe('full')
+      expect(find.attachedChunks).toBe(10)
+      expect(onReset).toHaveBeenCalledTimes(2)
+    })
   })
 
   describe('reset', () => {
@@ -332,12 +562,31 @@ describe('createNativeFind', () => {
       expect(onReset).toHaveBeenCalledTimes(1)
     })
 
-    it('returns to full mode on Escape', () => {
+    it('returns to full mode on Escape in Firefox sparse mode', () => {
       make()
       select(4, 'needle')
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(find.mode).toBe('full')
       expect(find.attachedChunks).toBe(10)
+    })
+
+    it('calls onReset on Escape in Chrome mode after a beforematch reveal (query empty, mode full)', () => {
+      const onReset = vi.fn()
+      make({
+        onReveal: (band) => real([band]),
+        onReset,
+      })
+      document.getSelection()!.removeAllRanges()
+      chunk(4)!.removeAttribute('hidden')
+      chunk(4)!.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      expect(find.query).toBe('')
+      expect(find.mode).toBe('full')
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(onReset).toHaveBeenCalledTimes(1)
+      // Pressing Escape again with no new reveal is a no-op.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(onReset).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -419,6 +668,7 @@ describe('createNativeFind', () => {
     const hostOff = vi.spyOn(host, 'removeEventListener')
     find.destroy()
     expect(host.children).toHaveLength(0)
+    expect(find.attachedChunks).toBe(0)
     expect(docOff).toHaveBeenCalledWith('selectionchange', expect.any(Function))
     expect(winOff).toHaveBeenCalledWith('keydown', expect.any(Function), true)
     expect(hostOff).toHaveBeenCalledWith('beforematch', expect.any(Function))
@@ -433,7 +683,7 @@ describe('createNativeFind', () => {
   })
 
   it('takes cells from getRowCells and keeps a tab between them', () => {
-    make({ getRowText: undefined, getRowCells: (i) => [`a${i}`, 'b\tc', 'd\ne'] })
+    make({ getRowCells: (i) => [`a${i}`, 'b\tc', 'd\ne'] })
     expect((chunk(0)!.firstChild as Text).data.split('\n')[1]).toBe('a1\tb c\td e')
   })
 

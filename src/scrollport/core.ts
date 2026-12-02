@@ -2,19 +2,19 @@
  * Scrollport core: native find in a virtual list, without a framework.
  *
  * The browser find bar can only match text that is in the DOM. A virtual list draws only the rows near the view, so this
- * module keeps the text of ALL rows in the DOM as hidden index chunks (`hidden="until-found"`, one text node per band of
+ * module keeps the text of all rows in the DOM as hidden index chunks (`hidden="until-found"`, one text node per band of
  * rows). The index only prompts the native match. It is never shown.
  *
- * The rows are in bands of `rowsPerChunk` rows. The text of a band lies in exactly one place: in real cells that the
- * caller draws in the host element of the band (`bandHost`), or in the index, never in both and never in neither. The
- * caller says which bands are real with `setRealBands`. The index line of a real row is empty.
+ * The rows are in bands of `rowsPerChunk` rows. After a reveal settles, the text of each row lies in one place only: in
+ * real cells that the caller draws in the band host (`bandHost`), or in the hidden index, never in both and never in
+ * neither. The caller marks real bands with `setRealBands`.
  *
- * When the find bar matches text in a hidden chunk, the browser fires `beforematch` on the chunk before it shows the
- * match. Scrollport calls `onReveal(band)`. The caller draws the rows of the band as real cells at once and calls
- * `setRealBands` before it returns. The text of the band leaves the index, so the browser finds the match again in the
- * real cell text and its own highlight lies on the real cell. The match total stays exact.
- *
- * The caller supplies a host element inside the scroller, the row count, the row height and a row text accessor.
+ * When the find bar matches text in a hidden chunk, the browser fires `beforematch` before it shows the match. Scrollport
+ * calls `onReveal(band)` so the caller renders real cells into `bandHost(band)` synchronously and calls `setRealBands`.
+ * In Chrome (where the find selection is not exposed), the matched chunk keeps its text during `beforematch` so Chrome
+ * finishes scrolling and highlighting without collapsing the active range; the next animation frame clears the index copy
+ * and re-hides the chunk. In Firefox (where the find selection is exposed), Scrollport moves the selection onto the same
+ * match in the real cell and scrolls it into view.
  */
 
 export const DEFAULT_ROWS_PER_CHUNK = 10
@@ -22,7 +22,19 @@ export const DEFAULT_SPARSE_MAX_CHUNKS = 1000
 
 export type NativeFindMode = 'full' | 'sparse'
 
-export type NativeFindOptions = {
+export type NativeFindSource =
+  | {
+      /** Text of one row. Separate the cells with a tab. Line breaks become spaces. */
+      getRowText: (row: number) => string
+      getRowCells?: undefined
+    }
+  | {
+      getRowText?: undefined
+      /** Text of the cells of one row, in column order. Tabs and line breaks become spaces. */
+      getRowCells: (row: number) => readonly string[]
+    }
+
+export type NativeFindBase = {
   /** The element inside the scroller with `position: relative` and the full height of the list. The index chunks go here. */
   host: HTMLElement
   rowCount: number
@@ -30,10 +42,6 @@ export type NativeFindOptions = {
   rowHeight: number
   /** Distance in px from the top of the host to the top of row 0 (for example a sticky header above the rows). Default 0. */
   rowTop?: number
-  /** Text of one row. Separate the cells with a tab. Line breaks become spaces. Use this or `getRowCells`. */
-  getRowText?: (row: number) => string
-  /** Text of the cells of one row, in column order. Tabs and line breaks become spaces. Use this or `getRowText`. */
-  getRowCells?: (row: number) => readonly string[]
   /** Rows per band and per index chunk. Default 10. */
   rowsPerChunk?: number
   /** Most chunks that a query may touch to switch to sparse mode (Firefox). */
@@ -48,6 +56,8 @@ export type NativeFindOptions = {
   /** Called when the find ends (Escape) or the page resets it: release the band that was kept real for the last match. */
   onReset?: () => void
 }
+
+export type NativeFindOptions = NativeFindBase & NativeFindSource
 
 export type NativeFindAudit = {
   /** Rows that hold the query in the data. */
@@ -115,10 +125,10 @@ export const rowsOfChunk = (chunk: number, rowCount: number, rowsPerChunk: numbe
 ]
 
 /** Row text with line breaks removed: the index keeps one line per row. */
-export const cleanLine = (text: string): string => text.replace(/[\r\n]+/g, ' ')
+export const cleanLine = (text: string): string => String(text ?? '').replace(/[\r\n]+/g, ' ')
 
 /** Cell text with tabs and line breaks removed: a tab separates the cells in the index. */
-export const cleanCell = (text: string): string => text.replace(/[\t\r\n]+/g, ' ')
+export const cleanCell = (text: string): string => String(text ?? '').replace(/[\t\r\n]+/g, ' ')
 
 /** Row that holds a text offset inside a chunk. Count the line breaks before the offset. */
 export function rowAtOffset(chunkText: string, offset: number, firstRow: number): number {
@@ -145,6 +155,7 @@ export function chunksOfQuery(lowerLines: readonly string[], query: string, rows
 }
 
 const CHUNK_ATTR = 'data-sp-chunk'
+const ROW_CHUNK_ATTR = 'data-sp-row'
 const HOST_ATTR = 'data-sp-rows'
 
 /** The index line of a row that draws the cells `cells` as real text: those cells are empty, the tabs stay. `null`: an empty line. */
@@ -169,17 +180,22 @@ function countOf(text: string, needle: string): number {
  */
 export type SelectedHit = { query: string; row: number; nth: number }
 
-export function hitOfSelection(range: Range, chunkText: string, firstRow: number): SelectedHit | null {
+export function hitOfSelection(range: Range, chunkText: string, firstRow: number, fullRowText?: string): SelectedHit | null {
   if (range.collapsed || range.startContainer !== range.endContainer || range.startContainer.nodeType !== 3) return null
   const query = chunkText.slice(range.startOffset, range.endOffset).toLowerCase()
   if (!query || /[\t\n]/.test(query)) return null
   const row = rowAtOffset(chunkText, range.startOffset, firstRow)
   const lineStart = chunkText.lastIndexOf('\n', range.startOffset - 1) + 1
+  const lineEnd = chunkText.indexOf('\n', lineStart)
+  const chunkLine = chunkText.slice(lineStart, lineEnd < 0 ? undefined : lineEnd)
   const before = chunkText.slice(lineStart, range.startOffset).toLowerCase().split('\t')
-  const cells = chunkText.slice(lineStart, chunkText.indexOf('\n', lineStart) < 0 ? undefined : chunkText.indexOf('\n', lineStart)).toLowerCase().split('\t')
+  const col = before.length - 1
+  // Count prior matches against the full row text so already-rendered columns are not skipped on partial-column bands.
+  const fullCells = (fullRowText ?? chunkLine).toLowerCase().split('\t')
+  const chunkCells = chunkLine.toLowerCase().split('\t')
   let nth = 0
-  for (let c = 0; c < before.length - 1; c++) nth += countOf(cells[c], query)
-  nth += countOf(cells[before.length - 1].slice(0, before[before.length - 1].length), query)
+  for (let c = 0; c < col; c++) nth += countOf(fullCells[c] ?? '', query)
+  nth += countOf((chunkCells[col] ?? '').slice(0, before[col].length), query)
   return { query, row, nth }
 }
 
@@ -191,10 +207,13 @@ export function rangeOfHit(rowEl: Element, query: string, nth: number): Range | 
   const doc = rowEl.ownerDocument
   let left = nth
   for (const cell of Array.from(rowEl.children)) {
-    if (cell.closest('[inert]')) continue
+    if (cell.hasAttribute(CHUNK_ATTR) || cell.closest('[inert]')) continue
     const nodes: Text[] = []
     const walker = doc.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text)
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if ((n as Text).parentElement?.closest('[inert]')) continue
+      nodes.push(n as Text)
+    }
     const text = nodes.map((t) => t.data).join('').toLowerCase()
     const here = countOf(text, query)
     if (left >= here) {
@@ -236,6 +255,7 @@ function setText(node: Text, next: string) {
 export function createNativeFind(options: NativeFindOptions): NativeFind {
   const { host, rowCount, rowHeight, onActiveRow, onReveal, onReset } = options
   const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
+  if (!Number.isInteger(per) || per <= 0) throw new RangeError('rowsPerChunk must be a positive integer')
   const sparseMax = options.sparseMaxChunks ?? DEFAULT_SPARSE_MAX_CHUNKS
   const rowTop = options.rowTop ?? 0
   const doc = host.ownerDocument
@@ -245,10 +265,10 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
 
   // The cells of a row, as the data holds them (tabs and line breaks removed).
   const cellsOf = (i: number): string[] =>
-    options.getRowCells ? options.getRowCells(i).map(cleanCell) : cleanLine(options.getRowText ? options.getRowText(i) : '').split('\t')
+    options.getRowCells ? options.getRowCells(i).map(cleanCell) : cleanLine(options.getRowText(i)).split('\t')
   // The index line of a row.
   const lineOf = (i: number): string =>
-    options.getRowCells ? options.getRowCells(i).map(cleanCell).join('\t') : cleanLine(options.getRowText ? options.getRowText(i) : '')
+    options.getRowCells ? options.getRowCells(i).map(cleanCell).join('\t') : cleanLine(options.getRowText(i))
   const lines = Array.from({ length: rowCount }, (_, i) => lineOf(i))
   let lower: string[] | null = null // built on the first query that the browser gives us (Firefox only)
 
@@ -292,9 +312,16 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   // lets the page drop the chunks that hold no match, when the query touches few chunks. That keeps the document small.
   let mode: NativeFindMode = 'full'
   let keep = new Set<number>()
+  let attached: number[] = [] // sorted attached chunk indices while in sparse mode
   let query = ''
-  const revealed = new Set<number>() // chunks that the browser showed: hide them again
+  let hasReveal = false
+  let lastRevealBand = -1
+  let lastFindDirection: 'next' | 'back' | null = null
+  const revealed = new Set<HTMLElement>() // chunks that the browser showed: hide them again on the next frame
+  const pendingClear = new Set<number>() // bands revealed in Chrome: clear their index text on the next frame
+  const hostBeforeChunk = new Set<number>() // bands revealed while traversing backwards: place bandHost before chunk
   const hosts = new Map<number, HTMLElement>()
+  const rowChunks = new Map<number, Map<number, { el: HTMLElement; text: Text }>>() // per-row hidden chunks for partial bands
   let hideFrame = 0
   let destroyed = false
 
@@ -314,30 +341,148 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     return h
   }
 
-  // The host of a real band lies right after its chunk, so the browser meets the text in row order.
+  // Place the band host right next to its chunk: after for forward traversal, before for backward traversal.
   function placeHost(k: number) {
-    const h = bandHost(k)
     const c = chunks[k]
+    if (!c) return
+    const h = bandHost(k)
     if (c.parentNode === host) {
-      if (c.nextSibling !== h) c.after(h)
+      if (hostBeforeChunk.has(k)) {
+        if (c.previousSibling !== h) c.before(h)
+      } else {
+        if (c.nextSibling !== h) c.after(h)
+      }
     } else if (h.parentNode !== host) {
       host.append(h)
     }
+  }
+
+  function clearRowChunks(k: number) {
+    const map = rowChunks.get(k)
+    if (!map) return
+    for (const { el } of map.values()) {
+      revealed.delete(el)
+      el.remove()
+    }
+    rowChunks.delete(k)
+  }
+
+  function syncBandText(k: number) {
+    if (pendingClear.has(k)) return
+    const cells = real.get(k)
+    const [first, end] = rowsOfChunk(k, rowCount, per)
+    if (cells !== undefined && cells !== null && end > first) {
+      const h = hosts.get(k)
+      const byRow = new Map<number, HTMLElement>()
+      if (h) {
+        for (const child of Array.from(h.children)) {
+          const attr = child.getAttribute('data-row')
+          if (attr !== null) byRow.set(Number(attr), child as HTMLElement)
+        }
+      }
+      let allPresent = byRow.size >= end - first
+      if (allPresent) {
+        for (let i = first; i < end; i++) {
+          if (!byRow.has(i)) {
+            allPresent = false
+            break
+          }
+        }
+      }
+      if (allPresent) {
+        // Place each row's non-rendered columns inside that row so native Find visits rows in ascending order.
+        let map = rowChunks.get(k)
+        if (!map) {
+          map = new Map()
+          rowChunks.set(k, map)
+        }
+        for (let i = first; i < end; i++) {
+          const rowEl = byRow.get(i)!
+          const textVal = realLine(lines[i], cells)
+          let entry = map.get(i)
+          if (!entry) {
+            const d = doc.createElement('div')
+            d.setAttribute(CHUNK_ATTR, String(k))
+            d.setAttribute(ROW_CHUNK_ATTR, String(i))
+            d.setAttribute('hidden', 'until-found')
+            d.setAttribute('aria-hidden', 'true')
+            d.style.cssText =
+              `position:absolute;left:0;top:0;margin:0;padding:0;white-space:pre;` +
+              `font:12px/${rowHeight}px monospace;color:transparent;pointer-events:none;user-select:none`
+            const t = doc.createTextNode(textVal)
+            d.append(t)
+            entry = { el: d, text: t }
+            map.set(i, entry)
+          } else {
+            setText(entry.text, textVal)
+          }
+          if (entry.el.parentNode !== rowEl) rowEl.append(entry.el)
+        }
+        setText(texts[k], '\n'.repeat(Math.max(0, end - first - 1)))
+        return
+      }
+    }
+    clearRowChunks(k)
+    setText(texts[k], bandText(k))
+  }
+
+  function findInsertIdx(k: number): number {
+    let lo = 0
+    let hi = attached.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (attached[mid] < k) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  // Incremental sparse-mode chunk attach: O(log attached) instead of scanning all chunks.
+  function attachChunk(k: number) {
+    const d = chunks[k]
+    if (!d || d.parentNode === host) return
+    const idx = findInsertIdx(k)
+    if (idx < attached.length) {
+      const nextK = attached[idx]
+      const nextHost = hostBeforeChunk.has(nextK) ? hosts.get(nextK) : undefined
+      const ref = nextHost && nextHost.parentNode === host ? nextHost : chunks[nextK]
+      host.insertBefore(d, ref)
+    } else {
+      host.append(d)
+    }
+    attached.splice(idx, 0, k)
+  }
+
+  function detachChunk(k: number) {
+    const d = chunks[k]
+    if (!d || d.parentNode !== host) return
+    d.remove()
+    const idx = findInsertIdx(k)
+    if (attached[idx] === k) attached.splice(idx, 1)
   }
 
   // Attach the chunks that the mode wants, in row order. One pass from the last chunk to the first keeps it linear.
   function reconcile() {
     if (destroyed) return
     let next: Node | null = null
+    const nextAttached: number[] = []
     for (let k = count - 1; k >= 0; k--) {
       const d = chunks[k]
-      const attached = d.parentNode === host
+      const isAttached = d.parentNode === host
       if (mode !== 'full' && !keep.has(k) && !real.has(k)) {
-        if (attached) d.remove()
+        if (isAttached) d.remove()
         continue
       }
-      if (!attached) host.insertBefore(d, next)
-      next = d
+      if (!isAttached) host.insertBefore(d, next)
+      if (mode === 'sparse') nextAttached.push(k)
+      const h = hostBeforeChunk.has(k) ? hosts.get(k) : undefined
+      next = h && h.parentNode === host ? h : d
+    }
+    if (mode === 'sparse') {
+      nextAttached.reverse()
+      attached = nextAttached
+    } else {
+      attached = []
     }
     for (const k of real.keys()) placeHost(k)
   }
@@ -359,17 +504,28 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     if (!changed.length) return
     real = next
     for (const k of changed) {
-      setText(texts[k], bandText(k))
-      if (next.has(k)) placeHost(k)
-      else {
+      if (next.has(k)) {
+        // Attach the chunk before placing the band host so sparse mode does not move the host twice.
+        if (mode === 'sparse') attachChunk(k)
+        placeHost(k)
+        syncBandText(k)
+      } else {
+        // Restore hidden="until-found" synchronously so a same-frame jump back to this band still fires beforematch.
+        pendingClear.delete(k)
+        hostBeforeChunk.delete(k)
+        clearRowChunks(k)
+        const d = chunks[k]
+        revealed.delete(d)
+        if (!d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
+        setText(texts[k], bandText(k))
         const h = hosts.get(k)
         if (h) {
           h.remove()
           hosts.delete(k)
         }
+        if (mode === 'sparse' && !keep.has(k)) detachChunk(k)
       }
     }
-    if (mode === 'sparse') reconcile()
   }
 
   function setQuery(q: string) {
@@ -380,22 +536,39 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     reconcile()
   }
 
+  // The browser shows a hidden chunk after `beforematch`. Clear deferred text and hide revealed chunks on the next frame.
+  function hideRevealed() {
+    hideFrame = 0
+    const toSettle = [...pendingClear]
+    pendingClear.clear()
+    for (const k of toSettle) syncBandText(k)
+    for (const d of revealed) {
+      if (d.parentNode && !d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
+    }
+    revealed.clear()
+  }
+
   function reset() {
     query = ''
     mode = 'full'
     keep = new Set()
-    reconcile()
-    onReset?.()
-  }
-
-  // The browser shows a hidden chunk after `beforematch`. The chunk text is never to be shown, so hide it again.
-  function hideRevealed() {
-    hideFrame = 0
-    for (const k of revealed) {
-      const d = chunks[k]
-      if (!d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
+    hasReveal = false
+    lastRevealBand = -1
+    lastFindDirection = null
+    hostBeforeChunk.clear()
+    if (hideFrame) {
+      win.cancelAnimationFrame(hideFrame)
+      hideFrame = 0
+    }
+    const toSettle = [...pendingClear]
+    pendingClear.clear()
+    for (const k of toSettle) syncBandText(k)
+    for (const d of revealed) {
+      if (d.parentNode && !d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
     }
     revealed.clear()
+    reconcile()
+    onReset?.()
   }
 
   // A find hit inside a hidden chunk, before the browser shows the match: draw the band as real cells now.
@@ -403,21 +576,39 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     const c = chunkOf(e.target as Node)
     if (!c) return
     const k = Number(c.getAttribute(CHUNK_ATTR))
-    revealed.add(k)
+    const rowAttr = c.getAttribute(ROW_CHUNK_ATTR)
     const [first, end] = rowsOfChunk(k, rowCount, per)
-    // Firefox holds the find hit in the selection already: keep it, to select the same match in the real cell afterwards.
+    // Firefox holds the find hit in the selection already: read it before the swap, using full row text for exact nth.
     const sel = doc.getSelection()
-    const hit =
-      sel && sel.rangeCount && c.firstChild && c.contains(sel.getRangeAt(0).startContainer)
-        ? hitOfSelection(sel.getRangeAt(0), (c.firstChild as Text).data, first)
-        : null
+    let hit: SelectedHit | null = null
+    if (sel && sel.rangeCount && c.firstChild && c.contains(sel.getRangeAt(0).startContainer)) {
+      const r = sel.getRangeAt(0)
+      const chunkText = (c.firstChild as Text).data
+      const firstRow = rowAttr !== null ? Number(rowAttr) : first
+      const hitRow = rowAttr !== null ? Number(rowAttr) : rowAtOffset(chunkText, r.startOffset, firstRow)
+      hit = hitOfSelection(r, chunkText, firstRow, lines[hitRow])
+    }
+    const back = lastFindDirection === 'back' || (lastFindDirection === null && lastRevealBand >= 0 && k < lastRevealBand)
+    lastFindDirection = null
+    lastRevealBand = k
+    if (rowAttr === null) {
+      if (back) hostBeforeChunk.add(k)
+      else hostBeforeChunk.delete(k)
+    }
+    revealed.add(c)
+    // In Chrome (no exposed selection), keep the matched chunk text intact during beforematch so the active range does not collapse.
+    if (!hit) pendingClear.add(k)
+    hasReveal = true
     onReveal?.(k, first, end)
+    if (real.has(k)) placeHost(k)
     if (hit && sel) {
       const rowEl = host.querySelector(`[data-row="${hit.row}"]`)
       const r = rowEl ? rangeOfHit(rowEl, hit.query, hit.nth) : null
       if (r) {
         sel.removeAllRanges()
         sel.addRange(r)
+        const targetEl = r.startContainer.nodeType === 1 ? (r.startContainer as Element) : r.startContainer.parentElement
+        targetEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
       }
     }
     if (!hideFrame) hideFrame = win.requestAnimationFrame(hideRevealed)
@@ -432,7 +623,11 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     const c = chunkOf(a)
     let row = -1
     if (c && c.firstChild) {
-      row = rowAtOffset((c.firstChild as Text).data, s.anchorOffset, Number(c.getAttribute(CHUNK_ATTR)) * per)
+      const rowAttr = c.getAttribute(ROW_CHUNK_ATTR)
+      row =
+        rowAttr !== null
+          ? Number(rowAttr)
+          : rowAtOffset((c.firstChild as Text).data, s.anchorOffset, Number(c.getAttribute(CHUNK_ATTR)) * per)
     } else {
       const el = (a.nodeType === 1 ? (a as Element) : a.parentElement)?.closest<HTMLElement>('[data-row]')
       if (el && el.closest(`[${HOST_ATTR}]`)) row = Number(el.getAttribute('data-row'))
@@ -447,7 +642,17 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     }
   }
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && (query || mode !== 'full')) reset()
+    if (e.key === 'Escape' && (query || mode !== 'full' || hasReveal)) {
+      reset()
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+      if (mode === 'sparse') reset()
+      return
+    }
+    if (e.key === 'Enter' || e.key === 'F3' || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'g')) {
+      lastFindDirection = e.shiftKey ? 'back' : 'next'
+    }
   }
 
   host.addEventListener('beforematch', onBeforeMatch)
@@ -490,11 +695,26 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       const ck = el!.closest<HTMLElement>(`[${CHUNK_ATTR}]`)
       if (ck) {
         const k = Number(ck.getAttribute(CHUNK_ATTR))
+        const rowAttr = ck.getAttribute(ROW_CHUNK_ATTR)
+        if (rowAttr !== null) {
+          const row = Number(rowAttr)
+          const want = row < rowCount ? lineNow(row).toLowerCase() : ''
+          if (text !== want && corrupt.length < 5) corrupt.push(row)
+          for (const cell of text.split('\t')) {
+            const c = occurrences(cell)
+            if (c) {
+              total += c
+              seen.set(row, (seen.get(row) ?? 0) + c)
+            }
+          }
+          continue
+        }
         const base = k * per
         const ls = text.split('\n')
+        const useRowChunks = rowChunks.has(k)
         for (let j = 0; j < ls.length; j++) {
           const row = base + j
-          const want = row < rowCount ? lineNow(row).toLowerCase() : ''
+          const want = useRowChunks ? '' : row < rowCount ? lineNow(row).toLowerCase() : ''
           if (ls[j] !== want && corrupt.length < 5) corrupt.push(row)
           for (const cell of ls[j].split('\t')) {
             const c = occurrences(cell)
@@ -556,7 +776,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     textLength,
     buildMs,
     get attachedChunks() {
-      return chunks.filter((c) => c.parentNode === host).length
+      if (destroyed) return 0
+      return mode === 'full' ? count : attached.length
     },
     get realBands() {
       return new Set(real.keys())
@@ -571,9 +792,14 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       doc.removeEventListener('selectionchange', onSelection)
       win.removeEventListener('keydown', onKey, true)
       win.cancelAnimationFrame(hideFrame)
+      for (const k of [...rowChunks.keys()]) clearRowChunks(k)
       for (const c of chunks) c.remove()
       for (const h of hosts.values()) h.remove()
       hosts.clear()
+      revealed.clear()
+      pendingClear.clear()
+      hostBeforeChunk.clear()
+      attached = []
     },
   }
 }
