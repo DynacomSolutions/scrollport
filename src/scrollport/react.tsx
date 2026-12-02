@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { DEFAULT_ROWS_PER_CHUNK, chunkCount, chunkOfRow, createNativeFind, rowsOfChunk, type NativeFind, type NativeFindOptions } from './core'
+import {
+  DEFAULT_ROWS_PER_CHUNK,
+  chunkCount,
+  chunkOfRow,
+  createNativeFind,
+  rowsOfChunk,
+  type NativeFind,
+  type NativeFindBase,
+  type NativeFindSource,
+} from './core'
 import './scrollport.css'
 
-export type UseFindIndexOptions = Omit<NativeFindOptions, 'host' | 'onReveal' | 'onActiveRow' | 'onReset'> & {
-  /** Build the index. Default true. Use false while the host is not in the page. */
-  enabled?: boolean
-  /** The bands that are in view, plus spare bands. Pass a stable array (`useMemo`). The hook makes these real. */
-  viewBands: readonly number[]
-  /** The columns that the real rows of `viewBands` draw (a table that draws only the columns in view). Pass a stable array. Default: all. */
-  realCells?: readonly number[] | null
-  /** Called with the core object when it is ready, and with `null` when it is gone. Pass a stable function. */
-  onFind?: (find: NativeFind | null) => void
-}
+export type UseFindIndexOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'onActiveRow' | 'onReset'> &
+  NativeFindSource & {
+    /** Build the index. Default true. Use false while the host is not in the page. */
+    enabled?: boolean
+    /** The bands that are in view, plus spare bands. Pass a stable array (`useMemo`). The hook makes these real. */
+    viewBands: readonly number[]
+    /** The columns that the real rows of `viewBands` draw (a table that draws only the columns in view). Pass a stable array. Default: all. */
+    realCells?: readonly number[] | null
+    /** Called with the core object when it is ready, and with `null` when it is gone. */
+    onFind?: (find: NativeFind | null) => void
+  }
 
 /** The bands of the rows `first` to `last` (both included), as a list. */
 export function bandsOfRows(first: number, last: number, rowCount: number, rowsPerChunk: number): number[] {
@@ -34,24 +44,25 @@ export function bandsOfRows(first: number, last: number, rowCount: number, rowsP
  *
  * The real rows hold the text that the find bar matches. The index holds the text of all other rows. When the find bar
  * hits hidden index text, the browser tells the page first (`beforematch`). The hook draws the real rows of that band at
- * once (`flushSync`) and the text of the band leaves the index. The browser then finds the match again in the real cell,
- * and its own highlight lies on the real cell. The band stays real until the next hit on another band, Escape, or a new index.
+ * once (`flushSync`). The band stays real until the next hit on another band, Escape, or a new index.
  */
 export function useFindIndex(hostRef: RefObject<HTMLElement>, options: UseFindIndexOptions) {
   const { rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk, sparseMaxChunks, enabled = true, viewBands, realCells = null, onFind } = options
   const [find, setFind] = useState<NativeFind | null>(null)
   const [pin, setPin] = useState(-1)
+  const onFindRef = useRef(onFind)
+  onFindRef.current = onFind
 
   useEffect(() => {
     const host = hostRef.current
     if (!enabled || !host || (!getRowText && !getRowCells)) return
+    const source: NativeFindSource = getRowCells ? { getRowCells } : { getRowText: getRowText! }
     const core = createNativeFind({
+      ...source,
       host,
       rowCount,
       rowHeight,
       rowTop,
-      getRowText,
-      getRowCells,
       rowsPerChunk,
       sparseMaxChunks,
       // The browser is about to show a match in a hidden chunk. Draw the real rows now, before it scrolls to the match.
@@ -59,28 +70,33 @@ export function useFindIndex(hostRef: RefObject<HTMLElement>, options: UseFindIn
       onReset: () => setPin(-1),
     })
     setFind(core)
-    onFind?.(core)
+    onFindRef.current?.(core)
     return () => {
       core.destroy()
       setFind(null)
       setPin(-1)
-      onFind?.(null)
+      onFindRef.current?.(null)
     }
-  }, [hostRef, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk, sparseMaxChunks, onFind])
+  }, [hostRef, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk, sparseMaxChunks])
+
+  const per = rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
+  const maxChunks = chunkCount(rowCount, per)
+  const activePin = pin >= 0 && pin < maxChunks ? pin : -1
 
   const realBands = useMemo(() => {
-    const set = new Set(viewBands)
-    if (pin >= 0) set.add(pin)
+    const set = new Set<number>()
+    for (const k of viewBands) if (k >= 0 && k < maxChunks) set.add(k)
+    if (activePin >= 0) set.add(activePin)
     return [...set].sort((a, b) => a - b)
-  }, [viewBands, pin])
+  }, [viewBands, activePin, maxChunks])
 
-  // In the same commit as the DOM change: the text of a real band leaves the index. It never lies in both places.
+  // Sync the real bands with the index in the same commit as the DOM update.
   useLayoutEffect(() => {
     // The band of the last hit draws all columns: the match may lie in a column that the view does not draw.
-    find?.setRealBands(realBands, realCells, pin >= 0 ? [pin] : [])
-  }, [find, realBands, realCells, pin])
+    find?.setRealBands(realBands, realCells, activePin >= 0 ? [activePin] : [])
+  }, [find, realBands, realCells, activePin])
 
-  return { find, realBands, pin }
+  return { find, realBands, pin: activePin }
 }
 
 /**
@@ -108,7 +124,8 @@ export function BandPortals({
     <>
       {bands.map((k) => {
         const [first, end] = rowsOfChunk(k, rowCount, rowsPerChunk)
-        if (find) return createPortal(render(k, first, end), find.bandHost(k), String(k))
+        if (first >= end) return null
+        if (find && k < find.chunkCount) return createPortal(render(k, first, end), find.bandHost(k), String(k))
         return (
           <div key={k} style={{ position: 'absolute', left: 0, top: rowTop + first * rowHeight, minWidth: '100%', width: 'max-content' }}>
             {render(k, first, end)}
@@ -121,15 +138,20 @@ export function BandPortals({
 
 type View = { first: number; end: number }
 
-export type UseNativeFindOptions = Omit<UseFindIndexOptions, 'getRowCells' | 'enabled' | 'rowTop' | 'getRowText' | 'viewBands'> & {
-  getRowText: (row: number) => string
-  /** Rows to draw above and below the rows in view. Default 4. */
-  overscan?: number
-}
+export type UseNativeFindOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'onActiveRow' | 'onReset' | 'rowTop'> &
+  NativeFindSource & {
+    /** The columns that the real rows of visible bands draw. Pass a stable array. Default: all. */
+    realCells?: readonly number[] | null
+    /** Rows to draw above and below the rows in view. Default 4. */
+    overscan?: number
+    /** Called with the core object when it is ready, and with `null` when it is gone. */
+    onFind?: (find: NativeFind | null) => void
+  }
 
 /**
  * Connects a scroller and a host element to the core, for a grid that draws its own rows. Pass a stable `getRowText`
- * (for example from `useCallback`): the index is built again when it changes. Returns the core object and the bands to draw.
+ * or `getRowCells` (for example from `useCallback`): the index is built again when it changes. Returns the core object,
+ * the bands to draw, and the pinned hit band (`-1` when none).
  */
 export function useNativeFind(options: UseNativeFindOptions) {
   const { rowCount, rowHeight, overscan = 4 } = options
@@ -164,8 +186,8 @@ export function useNativeFind(options: UseNativeFindOptions) {
 
   const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
   const viewBands = useMemo(() => bandsOfRows(view.first, view.end - 1, rowCount, per), [view.first, view.end, rowCount, per])
-  const { find, realBands } = useFindIndex(hostRef, { ...options, viewBands })
-  return { scrollerRef, hostRef, find, realBands, rowsPerChunk: per }
+  const { find, realBands, pin } = useFindIndex(hostRef, { ...options, viewBands })
+  return { scrollerRef, hostRef, find, realBands, pin, rowsPerChunk: per }
 }
 
 export type NativeFindGridProps = {
@@ -179,7 +201,7 @@ export type NativeFindGridProps = {
   height?: CSSProperties['height']
   id?: string
   className?: string
-  /** Called with the core object when it is ready, and with `null` when it is gone. Pass a stable function. */
+  /** Called with the core object when it is ready, and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
 }
 
@@ -190,8 +212,7 @@ export type NativeFindGridProps = {
 export function NativeFindGrid(props: NativeFindGridProps) {
   const { rowCount, columns, getRow, rowHeight = 32, columnWidth = 120, height = 'min(960px, 60vh)', id, className, onFind } = props
   const indent = 8
-  const getRowText = useCallback((row: number) => getRow(row).join('\t'), [getRow])
-  const f = useNativeFind({ rowCount, rowHeight, getRowText, onFind })
+  const f = useNativeFind({ rowCount, rowHeight, getRowCells: getRow, onFind })
   return (
     <div ref={f.scrollerRef} id={id} className={`sp-grid${className ? ` ${className}` : ''}`} style={{ height }}>
       <div ref={f.hostRef} className="sp-host" style={{ height: rowCount * rowHeight, minWidth: columns * columnWidth + indent }}>
