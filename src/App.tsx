@@ -150,7 +150,7 @@ function includesInsensitive(value: string, query: string): boolean {
   return value.toLowerCase().includes(query.toLowerCase())
 }
 
-function highlightText(text: string, query: string): ReactNode {
+export function highlightText(text: string, query: string): ReactNode {
   const source = text ?? ''
   const needle = query.trim()
   if (!needle) {
@@ -312,17 +312,25 @@ function parseAutoScrollXFromUrl(tableId: string): 'left' | 'right' | 'off' {
 }
 
 function parseDisplayModeFromStorage(tableId: string): TableDisplayMode {
-  const raw = window.localStorage.getItem(`table.${tableId}.displayMode`)
-  if (raw === 'auto' || raw === 'table' || raw === 'card') {
-    return raw
+  try {
+    const raw = window.localStorage.getItem(`table.${tableId}.displayMode`)
+    if (raw === 'auto' || raw === 'table' || raw === 'card') {
+      return raw
+    }
+  } catch {
+    // Ignore storage errors when localStorage is unavailable.
   }
   return 'auto'
 }
 
 function parseAutoScrollXFromStorage(tableId: string): 'left' | 'right' | 'off' {
-  const raw = window.localStorage.getItem(`table.${tableId}.xScroll`)
-  if (raw === 'left' || raw === 'right' || raw === 'off') {
-    return raw
+  try {
+    const raw = window.localStorage.getItem(`table.${tableId}.xScroll`)
+    if (raw === 'left' || raw === 'right' || raw === 'off') {
+      return raw
+    }
+  } catch {
+    // Ignore storage errors when localStorage is unavailable.
   }
   return 'off'
 }
@@ -441,7 +449,12 @@ function toTableRows(records: UserRecord[]): TableRow[] {
     })
 }
 
-function App() {
+const getTableRowId = (row: TableRow) => row.id
+const getTableSubRows = (row: TableRow) => row.subRows
+const isDepartmentRow = (row: Row<TableRow>) => row.original.rowType === 'department'
+const canDepartmentStick = (row: Row<TableRow>) => row.original.rowType === 'department' && row.getIsExpanded()
+
+function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
   const initialSearchState = useMemo(() => parseSearchStateFromUrl(TABLE_ID), [])
   const initialSortingState = useMemo(() => parseSortingStateFromUrl(TABLE_ID), [])
   const initialAutoScrollX = useMemo(() => {
@@ -453,7 +466,7 @@ function App() {
   const [sorting, setSorting] = useState<SortingState>(initialSortingState)
   const [autoScrollX, setAutoScrollX] = useState<'left' | 'right' | 'off'>(initialAutoScrollX)
   const [displayMode, setDisplayMode] = useState<TableDisplayMode>(initialDisplayMode)
-  const baseData = useMemo(() => generateData(DEMO_ROWS), [])
+  const baseData = useMemo(() => generateData(rowCount), [rowCount])
   const rawSearchPill = searchState.pills.find((pill) => pill.columnId === RAW_SEARCH_PILL_ID)
   const rawQuery = rawSearchPill?.value.trim() ?? (searchState.pills.length === 0 ? searchState.globalQuery.trim() : '')
   // Kept between renders: a new array each time would filter all rows again (and build the find index again) on every render.
@@ -628,9 +641,12 @@ function App() {
         cell: (row) =>
           isGroup(row) ? (
             <button className="group-toggle" type="button" onClick={row.getToggleExpandedHandler()}>
-              <span className={`chevron${row.getIsExpanded() ? ' is-open' : ''}`}>▸</span>
-              <strong>{highlightText(row.original.department, rawQuery)}</strong>
-              <IndexedText className="group-count" text={`${row.original.userCount} users`} />
+              <span className={`chevron${row.getIsExpanded() ? ' is-open' : ''}`} aria-hidden="true" {...{ inert: '' as unknown as boolean }} />
+              <span className="group-label">
+                <strong>{highlightText(row.original.department, rawQuery)}</strong>
+                {' '}
+                <IndexedText className="group-count" text={`${row.original.userCount} users`} />
+              </span>
             </button>
           ) : (
             <span className="subrow-indent">{highlightText(row.original.department, rawQuery)}</span>
@@ -660,6 +676,7 @@ function App() {
               <img src={row.original.avatarUrl} alt="" loading="lazy" />
               <div>
                 <div className="user-primary">{highlightText(`@${row.original.username}`, rawQuery)}</div>
+                {' '}
                 <div className="user-secondary">{highlightText(row.original.fullName, rawQuery)}</div>
               </div>
             </div>
@@ -783,14 +800,22 @@ function App() {
   }, [autoScrollX, searchState, sorting])
 
   useEffect(() => {
-    window.localStorage.setItem(`table.${TABLE_ID}.displayMode`, displayMode)
+    try {
+      window.localStorage.setItem(`table.${TABLE_ID}.displayMode`, displayMode)
+    } catch {
+      // Ignore storage errors when localStorage is unavailable.
+    }
   }, [displayMode])
 
   useEffect(() => {
-    window.localStorage.setItem(`table.${TABLE_ID}.xScroll`, autoScrollX)
+    try {
+      window.localStorage.setItem(`table.${TABLE_ID}.xScroll`, autoScrollX)
+    } catch {
+      // Ignore storage errors when localStorage is unavailable.
+    }
   }, [autoScrollX])
 
-  const onFind = useCallback((find: NativeFind | null) => publishFindTest(find, data.reduce((n, row) => n + 1 + (row.subRows?.length ?? 0), 0)), [data])
+  const onFind = useCallback((find: NativeFind | null) => publishFindTest(find), [])
 
   const displayModeIcon = displayMode === 'table' ? '▦' : displayMode === 'card' ? '▤' : '◌'
   const xScrollIcon = autoScrollX === 'left' ? '⬅' : autoScrollX === 'right' ? '➡' : '↔'
@@ -856,10 +881,10 @@ function App() {
             sorting={sorting}
             onSortingChange={setSorting}
             autoScrollX={autoScrollX}
-            getRowId={(row) => row.id}
-            getSubRows={(row) => row.subRows}
-            isSubheaderRow={(row) => row.original.rowType === 'department'}
-            canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+            getRowId={getTableRowId}
+            getSubRows={getTableSubRows}
+            isSubheaderRow={isDepartmentRow}
+            canSubheaderStick={canDepartmentStick}
             autoExpandedRowIds={autoExpandedRowIds}
             nativeFind
             defaultExpanded

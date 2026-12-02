@@ -48,12 +48,11 @@ type VirtualGridTableProps<TData extends object> = {
   onSortingChange?: OnChangeFn<SortingState>
   autoScrollX?: 'left' | 'right' | 'off'
   /**
-   * Native find: the browser find bar (Ctrl+F) finds text in every row of the table, also in rows that are not drawn.
-   * Rows near the view are real rows with all their columns. The find bar matches their cell text. The text of all other
-   * rows is a hidden index (`meta.findText`, or the plain value). When the find bar hits the index, the table draws that
-   * row as a real row and the highlight lies on the real cell. Draw the text of a cell with `IndexedText` (a plain
-   * element), and give `meta.findText` to every column whose cell shows more than the plain value, with exactly the text
-   * that the cell shows. Works in table mode, not in card mode. Columns have the width of their `size` (no flexible columns).
+   * Native find: the browser find bar (Ctrl+F) finds text in every row of the table, including rows that are not drawn.
+   * Rows near the view draw the visible and sticky columns as real cells, while the hidden index holds the remaining
+   * columns. The pinned match band draws all columns so native find can scroll to any cell. Draw cell text with
+   * `IndexedText` (a plain element), and give `meta.findText` to every column whose cell shows more than the plain value,
+   * matching the cell text exactly. Works in table mode, not in card mode. Columns use their pixel `size` (no flexible tracks).
    */
   nativeFind?: boolean
   /** Called with the find index when it is ready and with `null` when it is gone. Pass a stable function. */
@@ -164,11 +163,19 @@ export function VirtualGridTable<TData extends object>({
   })
 
   useEffect(() => {
-    window.localStorage.setItem(effectiveStorageKey, JSON.stringify(columnSizing))
+    try {
+      window.localStorage.setItem(effectiveStorageKey, JSON.stringify(columnSizing))
+    } catch {
+      // Ignore storage errors when localStorage is unavailable or full.
+    }
   }, [columnSizing, effectiveStorageKey])
 
   useEffect(() => {
-    window.localStorage.setItem(expandedStorageKey, JSON.stringify(expanded))
+    try {
+      window.localStorage.setItem(expandedStorageKey, JSON.stringify(expanded))
+    } catch {
+      // Ignore storage errors when localStorage is unavailable or full.
+    }
   }, [expanded, expandedStorageKey])
 
   useEffect(() => {
@@ -264,7 +271,7 @@ export function VirtualGridTable<TData extends object>({
     count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => rowHeight,
-    // Native find: every real row holds all columns, so keep the spare rows few.
+    // Native find swaps rows in 10-row bands (and draws all columns for the pinned hit band), so keep overscan small.
     overscan: findEnabled ? 2 : 12,
   })
 
@@ -303,9 +310,15 @@ export function VirtualGridTable<TData extends object>({
   )
   const lastLeftStickyIndex = activeStickyIndices.length > 0 ? activeStickyIndices[activeStickyIndices.length - 1] : -1
 
-  const subheaderRows = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => (isSubheaderRow ? isSubheaderRow(row) : false))
+  const subheaderRows = useMemo(
+    () =>
+      isSubheaderRow
+        ? rows
+            .map((row, index) => ({ row, index }))
+            .filter(({ row }) => isSubheaderRow(row))
+        : [],
+    [rows, isSubheaderRow],
+  )
 
   const candidateSubheaders = subheaderRows.filter(
     ({ row, index }) => (canSubheaderStick ? canSubheaderStick(row) : true) && index * rowHeight <= scrollTop,
@@ -321,29 +334,28 @@ export function VirtualGridTable<TData extends object>({
   const renderIndices = Array.from(renderIndexSet).sort((a, b) => a - b)
 
   // Native find. The index holds the text of every row of the row model, in the order that the table shows it. It is built
-  // again when the rows change (sort, filter, expand, new data). Rows near the view are real rows: their text is in the cells.
-  // The cell texts of a row do not change when the rows move, so they are kept per row (a sort or a filter reuses them).
-  // They do change when a column definition or the visible columns change.
-  const findCellCache = useMemo(() => new WeakMap<object, readonly string[]>(), [columns, visibleColumns])
+  // again when the rows change (sort, filter, expand, new data). Rows near the view draw visible and sticky columns as real
+  // cells while the index keeps non-rendered columns. Cell texts are cached per row object and invalidated when columns or
+  // row expansion state change.
+  const findCellCache = useMemo(() => new WeakMap<Row<TData>, readonly string[]>(), [columns, visibleColumns, effectiveExpanded])
   const getRowCells = useCallback(
     (index: number): readonly string[] => {
       const row = rows[index]
-      let cells = findCellCache.get(row.original)
+      let cells = findCellCache.get(row)
       if (!cells) {
         cells = visibleColumns.map((column) => {
           const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
           return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
         })
-        findCellCache.set(row.original, cells)
+        findCellCache.set(row, cells)
       }
       return cells
     },
     [rows, visibleColumns, findCellCache],
   )
   const headerHeight = table.getHeaderGroups().length * rowHeight
-  const virtualItems = rowVirtualizer.getVirtualItems()
-  const viewFirst = virtualItems.length ? virtualItems[0].index : 0
-  const viewLast = virtualItems.length ? virtualItems[virtualItems.length - 1].index : -1
+  const viewFirst = virtualRows.length ? virtualRows[0].index : 0
+  const viewLast = virtualRows.length ? virtualRows[virtualRows.length - 1].index : -1
   const findPerChunk = 10
   const viewBands = useMemo(
     () => bandsOfRows(viewFirst, viewLast, rows.length, findPerChunk),
@@ -402,9 +414,11 @@ export function VirtualGridTable<TData extends object>({
         indices.flatMap((index, position) => (gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" />, render(index)] : [render(index)])),
     }
   }
-  const { gridTemplateColumns, renderCells } = layoutOf(renderIndices)
+  const viewLayout = layoutOf(renderIndices)
+  const { gridTemplateColumns, renderCells } = viewLayout
   // The band of the last find hit draws every column: the match may lie in a column that the view does not draw.
   const allIndices = useMemo(() => visibleColumns.map((_, index) => index), [visibleColumns])
+  const fullLayout = findEnabled && pin >= 0 ? layoutOf(allIndices) : null
 
   const stickyStyle = (stickyLeft: number): CSSProperties =>
     ({ '--sticky-left': `${edgeGutter + stickyLeft}px` }) as CSSProperties
@@ -429,7 +443,7 @@ export function VirtualGridTable<TData extends object>({
 
   const renderBodyRow = (rowIndex: number, allColumns = false): ReactNode => {
     const virtualRow = { index: rowIndex }
-    const layout = allColumns ? layoutOf(allIndices) : { gridTemplateColumns, renderCells }
+    const layout = allColumns ? (fullLayout ?? layoutOf(allIndices)) : viewLayout
       const row = rows[virtualRow.index]
       const cells = row.getVisibleCells()
       const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
@@ -445,7 +459,7 @@ export function VirtualGridTable<TData extends object>({
           className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
             isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
           }${virtualRow.index === rows.length - 1 ? ' is-last-row' : ''}`}
-          style={{ gridTemplateColumns: layout.gridTemplateColumns }}
+          style={{ gridTemplateColumns: layout.gridTemplateColumns, height: rowHeight }}
         >
           <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
           <div aria-hidden="true" />
@@ -568,9 +582,16 @@ export function VirtualGridTable<TData extends object>({
   return (
     <div className="table-wrap" ref={tableContainerRef}>
       <div
-        className="table-inner"
+        className={`table-inner${findEnabled ? ' is-native-find' : ''}`}
         ref={tableInnerRef}
-        style={{ width: `max(${totalColWidth + edgeGutter * 2}px, 100%)`, ...(findEnabled ? { height: headerHeight + rows.length * rowHeight } : null) }}
+        style={
+          {
+            width: `max(${totalColWidth + edgeGutter * 2}px, 100%)`,
+            '--row-height': `${rowHeight}px`,
+            '--header-height': `${headerHeight}px`,
+            ...(findEnabled ? { height: headerHeight + rows.length * rowHeight } : null),
+          } as CSSProperties
+        }
       >
         {table.getHeaderGroups().map((headerGroup) => (
           <div
@@ -578,7 +599,7 @@ export function VirtualGridTable<TData extends object>({
             className={`grid-row header-row${scrollTop > 0 ? ' is-vertically-sticky' : ''}${
               !hasActiveStickySubheader && scrollTop > 0 ? ' top-sticky-shadow' : ''
             }`}
-            style={{ gridTemplateColumns }}
+            style={{ gridTemplateColumns, height: rowHeight }}
           >
             <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
             <div aria-hidden="true" />
@@ -660,8 +681,8 @@ export function VirtualGridTable<TData extends object>({
 
         {showStickySubheaderOverlay && activeStickySubheaderRow ? (
           // The overlay repeats the text of a group row that lies in the table as well: the find bar must skip this copy.
-          <div className="department-sticky-overlay" {...(findEnabled ? { inert: '' as unknown as boolean } : null)}>
-            <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns }}>
+          <div className="department-sticky-overlay" style={{ top: headerHeight }} {...(findEnabled ? { inert: '' as unknown as boolean } : null)}>
+            <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns, height: rowHeight }}>
               <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
               <div aria-hidden="true" />
 

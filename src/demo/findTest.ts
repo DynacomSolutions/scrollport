@@ -3,7 +3,7 @@ import type { NativeFind } from '../scrollport/core'
 let builds = 0
 
 /** For tests and tools: the audit and the state of the core, on `window.findTest`. */
-export function publishFindTest(find: NativeFind | null, _rowCount: number) {
+export function publishFindTest(find: NativeFind | null) {
   const w = window as unknown as { findTest?: unknown }
   if (find) builds++
   w.findTest = find

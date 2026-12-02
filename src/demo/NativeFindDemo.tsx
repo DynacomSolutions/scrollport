@@ -15,7 +15,7 @@ export default function NativeFindDemo() {
     void navigator.clipboard?.writeText(text)
   }
   const getRow = useCallback((i: number) => demoRow(i), [])
-  const publish = useCallback((find: NativeFind | null) => publishFindTest(find, ROW_COUNT), [])
+  const publish = useCallback((find: NativeFind | null) => publishFindTest(find), [])
   return (
     <main className="demo">
       <h1>Scrollport demo</h1>
