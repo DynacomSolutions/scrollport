@@ -64,7 +64,7 @@ describe('NativeFindGrid', () => {
     expect(chunk(4).textContent?.split('\n')[0]).toBe('col 40\tsecond')
   })
 
-  it('draws the real rows of a band at once on beforematch, keeps chunk text during the event, and clears it on next frame', async () => {
+  it('draws the real rows of a band and clears its chunk synchronously on beforematch, then re-hides on next frame', async () => {
     let find: NativeFind | null = null
     render(<NativeFindGrid rowCount={500} columns={2} getRow={row} onFind={(f) => (find = f)} />)
     expect(el.querySelector('[data-row="300"]')).toBeNull()
@@ -72,11 +72,10 @@ describe('NativeFindGrid', () => {
     hit(30)
     expect(el.querySelector('[data-row="300"]')?.textContent).toBe('id300x')
     expect(el.querySelector('[data-row="309"]')).not.toBeNull()
-    expect(chunk(30).textContent?.split('\n')[0]).toBe('id300\tx')
+    expect(chunk(30).textContent).toBe('\n'.repeat(9))
     expect(find!.realBands.has(30)).toBe(true)
 
     await settle()
-    expect(chunk(30).textContent).toBe('\n'.repeat(9))
     expect(chunk(30).getAttribute('hidden')).toBe('until-found')
     const a = find!.audit('id30')
     expect(a.duplicates).toEqual([])

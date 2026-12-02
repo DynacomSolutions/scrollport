@@ -264,7 +264,7 @@ describe('createNativeFind', () => {
       el.dispatchEvent(new Event('beforematch', { bubbles: true }))
     }
 
-    it('keeps chunk text intact during Chrome beforematch so active range does not collapse, then clears and re-hides on next frame', async () => {
+    it('clears chunk text synchronously during Chrome beforematch and re-hides on next frame', async () => {
       const seen: string[] = []
       make({
         onReveal: (band, first, end) => {
@@ -272,29 +272,23 @@ describe('createNativeFind', () => {
           real([band])
         },
       })
-      const node = chunk(4)!.firstChild as Text
-      const matchStart = node.data.indexOf('needle')
-      const activeRange = document.createRange()
-      activeRange.setStart(node, matchStart)
-      activeRange.setEnd(node, matchStart + 6)
-      // Simulate Chrome: selection is empty, browser holds an internal match range on node.
+      // Simulate Chrome: selection is empty.
       document.getSelection()!.removeAllRanges()
 
       fire(4)
       expect(seen).toEqual(['4:400-500'])
       expect(find.bandHost(4).querySelector('[data-row="450"]')?.textContent).toContain('needle')
-      // Active match range inside chunk(4) must stay uncollapsed during the beforematch turn.
-      expect(activeRange.collapsed).toBe(false)
-      expect(activeRange.toString()).toBe('needle')
+      // Chunk text leaves the index immediately inside beforematch so Chrome searches onto bandHost(4).
+      expect((chunk(4)!.firstChild as Text).data).toBe('\n'.repeat(99))
       expect(chunk(4)!.hasAttribute('hidden')).toBe(false)
+      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
 
       await frame()
       expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
-      expect((chunk(4)!.firstChild as Text).data).toBe('\n'.repeat(99))
       expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
     })
 
-    it('orders bandHost after chunk on Find Next and before chunk on Find Back (Shift+Enter)', async () => {
+    it('places bandHost after chunk on forward jumps and before chunk on backward jumps without keydown tracking', async () => {
       make({
         onReveal: (band) => {
           real([band])
@@ -311,26 +305,40 @@ describe('createNativeFind', () => {
           })
           .filter(Boolean)
 
-      // Forward hit on band 4 -> host sits after chunk 4.
-      fire(4)
+      // Forward jump from visible band 6 to band 8 -> host sits after chunk 8.
+      real([6])
+      fire(8)
       await frame()
-      expect(orderAround(4)).toEqual(['c3', 'c4', 'h4', 'c5'])
+      expect(orderAround(8)).toEqual(['c7', 'c8', 'h8', 'c9'])
 
-      // Forward hit on band 5 -> host sits after chunk 5.
-      fire(5)
-      await frame()
-      expect(orderAround(5)).toEqual(['c4', 'c5', 'h5', 'c6'])
-
-      // Backward hit from band 5 to band 4 -> host sits before chunk 4 so Find Back enters h4.
+      // Backward jump from active band 8 to band 4 -> host sits before chunk 4.
       fire(4)
       await frame()
       expect(orderAround(4)).toEqual(['c3', 'h4', 'c4', 'c5'])
 
-      // Explicit Shift+Enter before wrap-around hit on band 9 -> host sits before chunk 9.
+      // First backward jump from a visible band after reset (lastRevealBand === -1) -> uses visible real bands.
+      find.reset()
+      real([7])
+      fire(3)
+      await frame()
+      expect(orderAround(3)).toEqual(['c2', 'h3', 'c3', 'c4'])
+
+      // Keydown Shift+Enter on window does not force backward placement on a forward jump (3 -> 9).
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }))
       fire(9)
       await frame()
-      expect(orderAround(9)).toEqual(['c8', 'h9', 'c9'])
+      expect(orderAround(9)).toEqual(['c8', 'c9', 'h9'])
+    })
+
+    it('stops safely when onReveal destroys the instance synchronously', () => {
+      make({
+        onReveal: () => {
+          find.destroy()
+        },
+      })
+      expect(() => fire(4)).not.toThrow()
+      expect(host.children).toHaveLength(0)
+      expect(find.attachedChunks).toBe(0)
     })
 
     it('handles same-frame rapid hits by restoring hidden="until-found" synchronously when a band is unpinned', async () => {
@@ -455,6 +463,34 @@ describe('createNativeFind', () => {
       const rowEl = matchedCell.closest('[data-row="4"]')!
       expect(Array.from(rowEl.children).indexOf(matchedCell)).toBe(3)
       expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+      expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
+    })
+
+    it('restores hidden per-row chunks cleanly when a partial-column band unpins in the same frame', () => {
+      make({
+        rowCount: 30,
+        rowsPerChunk: 10,
+        getRowCells: rowCells,
+        onReveal: (band) => {
+          drawBand(band, null, rowCells)
+          if (band !== 0) drawBand(0, [0, 1], rowCells)
+          find.setRealBands([0, band], [0, 1], [band])
+        },
+      })
+      drawBand(0, [0, 1], rowCells)
+      find.setRealBands([0], [0, 1])
+
+      // Reveal band 0 via a per-row hidden chunk, then reveal band 2 in the same frame.
+      const rowChunk = host.querySelector<HTMLElement>('[data-sp-chunk="0"][data-sp-row="4"]')!
+      rowChunk.removeAttribute('hidden')
+      rowChunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      expect(host.querySelector('[data-sp-chunk="0"][data-sp-row="4"]')).toBeNull()
+
+      chunk(2)!.removeAttribute('hidden')
+      chunk(2)!.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      const restored = host.querySelector<HTMLElement>('[data-sp-chunk="0"][data-sp-row="4"]')!
+      expect(restored).not.toBeNull()
+      expect(restored.getAttribute('hidden')).toBe('until-found')
       expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
     })
   })

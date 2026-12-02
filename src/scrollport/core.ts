@@ -5,16 +5,15 @@
  * module keeps the text of all rows in the DOM as hidden index chunks (`hidden="until-found"`, one text node per band of
  * rows). The index only prompts the native match. It is never shown.
  *
- * The rows are in bands of `rowsPerChunk` rows. After a reveal settles, the text of each row lies in one place only: in
- * real cells that the caller draws in the band host (`bandHost`), or in the hidden index, never in both and never in
- * neither. The caller marks real bands with `setRealBands`.
+ * The rows are in bands of `rowsPerChunk` rows. Each row's text lies in one place only: in real cells that the caller draws
+ * in the band host (`bandHost`), or in the hidden index, never in both and never in neither. The caller marks real bands
+ * with `setRealBands`.
  *
  * When the find bar matches text in a hidden chunk, the browser fires `beforematch` before it shows the match. Scrollport
  * calls `onReveal(band)` so the caller renders real cells into `bandHost(band)` synchronously and calls `setRealBands`.
- * In Chrome (where the find selection is not exposed), the matched chunk keeps its text during `beforematch` so Chrome
- * finishes scrolling and highlighting without collapsing the active range; the next animation frame clears the index copy
- * and re-hides the chunk. In Firefox (where the find selection is exposed), Scrollport moves the selection onto the same
- * match in the real cell and scrolls it into view.
+ * The band text leaves the index immediately. In Chrome (where the find selection is not exposed), Chrome searches again
+ * onto the real cells in `bandHost(band)` and paints its active highlight there. In Firefox (where the find selection is
+ * exposed), Scrollport moves the selection onto the same match in the real cell and scrolls it into view.
  */
 
 export const DEFAULT_ROWS_PER_CHUNK = 10
@@ -316,10 +315,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   let query = ''
   let hasReveal = false
   let lastRevealBand = -1
-  let lastFindDirection: 'next' | 'back' | null = null
   const revealed = new Set<HTMLElement>() // chunks that the browser showed: hide them again on the next frame
-  const pendingClear = new Set<number>() // bands revealed in Chrome: clear their index text on the next frame
-  const hostBeforeChunk = new Set<number>() // bands revealed while traversing backwards: place bandHost before chunk
+  const hostBeforeChunk = new Set<number>() // bands revealed on a backward jump: place bandHost before chunk
   const hosts = new Map<number, HTMLElement>()
   const rowChunks = new Map<number, Map<number, { el: HTMLElement; text: Text }>>() // per-row hidden chunks for partial bands
   let hideFrame = 0
@@ -341,7 +338,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     return h
   }
 
-  // Place the band host right next to its chunk: after for forward traversal, before for backward traversal.
+  // Place each real band host next to its chunk: after for forward reveals, before for backward reveals.
   function placeHost(k: number) {
     const c = chunks[k]
     if (!c) return
@@ -357,6 +354,24 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     }
   }
 
+  // Decide whether a beforematch on band k is a backward jump from the active band or visible viewport bands.
+  function isBackwardJump(k: number): boolean {
+    if (lastRevealBand >= 0 && real.has(lastRevealBand) && k !== lastRevealBand) {
+      return k < lastRevealBand
+    }
+    if (real.size > 0) {
+      let minReal = Infinity
+      let maxReal = -1
+      for (const b of real.keys()) {
+        if (b < minReal) minReal = b
+        if (b > maxReal) maxReal = b
+      }
+      if (k < minReal) return true
+      if (k > maxReal) return false
+    }
+    return false
+  }
+
   function clearRowChunks(k: number) {
     const map = rowChunks.get(k)
     if (!map) return
@@ -368,7 +383,6 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   }
 
   function syncBandText(k: number) {
-    if (pendingClear.has(k)) return
     const cells = real.get(k)
     const [first, end] = rowsOfChunk(k, rowCount, per)
     if (cells !== undefined && cells !== null && end > first) {
@@ -416,7 +430,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
           } else {
             setText(entry.text, textVal)
           }
-          if (entry.el.parentNode !== rowEl) rowEl.append(entry.el)
+          if (entry.el.parentNode !== rowEl) rowEl.prepend(entry.el)
         }
         setText(texts[k], '\n'.repeat(Math.max(0, end - first - 1)))
         return
@@ -511,7 +525,6 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         syncBandText(k)
       } else {
         // Restore hidden="until-found" synchronously so a same-frame jump back to this band still fires beforematch.
-        pendingClear.delete(k)
         hostBeforeChunk.delete(k)
         clearRowChunks(k)
         const d = chunks[k]
@@ -536,12 +549,9 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     reconcile()
   }
 
-  // The browser shows a hidden chunk after `beforematch`. Clear deferred text and hide revealed chunks on the next frame.
+  // The browser shows a hidden chunk after `beforematch`. Hide revealed chunks again on the next frame.
   function hideRevealed() {
     hideFrame = 0
-    const toSettle = [...pendingClear]
-    pendingClear.clear()
-    for (const k of toSettle) syncBandText(k)
     for (const d of revealed) {
       if (d.parentNode && !d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
     }
@@ -554,15 +564,11 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     keep = new Set()
     hasReveal = false
     lastRevealBand = -1
-    lastFindDirection = null
     hostBeforeChunk.clear()
     if (hideFrame) {
       win.cancelAnimationFrame(hideFrame)
       hideFrame = 0
     }
-    const toSettle = [...pendingClear]
-    pendingClear.clear()
-    for (const k of toSettle) syncBandText(k)
     for (const d of revealed) {
       if (d.parentNode && !d.hasAttribute('hidden')) d.setAttribute('hidden', 'until-found')
     }
@@ -588,18 +594,15 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       const hitRow = rowAttr !== null ? Number(rowAttr) : rowAtOffset(chunkText, r.startOffset, firstRow)
       hit = hitOfSelection(r, chunkText, firstRow, lines[hitRow])
     }
-    const back = lastFindDirection === 'back' || (lastFindDirection === null && lastRevealBand >= 0 && k < lastRevealBand)
-    lastFindDirection = null
-    lastRevealBand = k
     if (rowAttr === null) {
-      if (back) hostBeforeChunk.add(k)
+      if (isBackwardJump(k)) hostBeforeChunk.add(k)
       else hostBeforeChunk.delete(k)
     }
+    lastRevealBand = k
     revealed.add(c)
-    // In Chrome (no exposed selection), keep the matched chunk text intact during beforematch so the active range does not collapse.
-    if (!hit) pendingClear.add(k)
     hasReveal = true
     onReveal?.(k, first, end)
+    if (destroyed) return
     if (real.has(k)) placeHost(k)
     if (hit && sel) {
       const rowEl = host.querySelector(`[data-row="${hit.row}"]`)
@@ -648,10 +651,6 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
       if (mode === 'sparse') reset()
-      return
-    }
-    if (e.key === 'Enter' || e.key === 'F3' || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'g')) {
-      lastFindDirection = e.shiftKey ? 'back' : 'next'
     }
   }
 
@@ -797,7 +796,6 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       for (const h of hosts.values()) h.remove()
       hosts.clear()
       revealed.clear()
-      pendingClear.clear()
       hostBeforeChunk.clear()
       attached = []
     },
