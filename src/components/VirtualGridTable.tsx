@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   flexRender,
   getCoreRowModel,
@@ -13,8 +13,8 @@ import {
   type SortingState,
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import type { NativeFind, NativeFindColumn } from '../scrollport/core'
-import { useFindIndex } from '../scrollport/react'
+import type { NativeFind } from '../scrollport/core'
+import { BandPortals, bandsOfRows, useFindIndex } from '../scrollport/react'
 
 export type ColumnMeta<TData extends object = object> = {
   fixed?: boolean
@@ -27,9 +27,6 @@ export type ColumnMeta<TData extends object = object> = {
    */
   findText?: (row: Row<TData>) => string
 }
-
-/** Horizontal padding of a cell in rem (the `.td` rule in `styles.css`). */
-const CELL_PADDING_REM = 1.25
 
 export type TableDisplayMode = 'table' | 'card' | 'auto'
 
@@ -51,13 +48,14 @@ type VirtualGridTableProps<TData extends object> = {
   onSortingChange?: OnChangeFn<SortingState>
   autoScrollX?: 'left' | 'right' | 'off'
   /**
-   * Native find: the browser find bar (Ctrl+F) finds text in every row of the table, also in rows that are not drawn.
-   * Needs two things from the cells: draw their text with `IndexedText` (inert text, which the find bar does not see), and give
-   * `meta.findText` to every column whose cell shows more than the plain value. Works in table mode, not in card mode.
-   * With this on, columns have the width of their `size` (no flexible columns), so the index lies over the real cells.
+   * Native find: the browser find bar (Ctrl+F) finds text in every row of the table, including rows that are not drawn.
+   * Rows near the view draw the visible and sticky columns as real cells, while the hidden index holds the remaining
+   * columns. The pinned match band draws all columns so native find can scroll to any cell. Draw cell text with
+   * `IndexedText` (a plain element), and give `meta.findText` to every column whose cell shows more than the plain value,
+   * matching the cell text exactly. Works in table mode, not in card mode. Columns use their pixel `size` (no flexible tracks).
    */
   nativeFind?: boolean
-  /** Called with the find index when it is ready and with `null` when it is gone. Pass a stable function. */
+  /** Called with the find index when it is ready and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
   /** Start with every group row expanded when the user has no saved state. */
   defaultExpanded?: boolean
@@ -155,7 +153,8 @@ export function VirtualGridTable<TData extends object>({
     enableColumnResizing: true,
     enableSorting: true,
     enableMultiSort: true,
-    columnResizeMode: 'onChange',
+    // Native find: a resize changes the widths when the mouse is released, so the real rows are not drawn again for each pixel.
+    columnResizeMode: nativeFind ? 'onEnd' : 'onChange',
     defaultColumn: {
       minSize: 90,
       size: 140,
@@ -164,11 +163,19 @@ export function VirtualGridTable<TData extends object>({
   })
 
   useEffect(() => {
-    window.localStorage.setItem(effectiveStorageKey, JSON.stringify(columnSizing))
+    try {
+      window.localStorage.setItem(effectiveStorageKey, JSON.stringify(columnSizing))
+    } catch {
+      // Ignore storage errors when localStorage is unavailable or full.
+    }
   }, [columnSizing, effectiveStorageKey])
 
   useEffect(() => {
-    window.localStorage.setItem(expandedStorageKey, JSON.stringify(expanded))
+    try {
+      window.localStorage.setItem(expandedStorageKey, JSON.stringify(expanded))
+    } catch {
+      // Ignore storage errors when localStorage is unavailable or full.
+    }
   }, [expanded, expandedStorageKey])
 
   useEffect(() => {
@@ -259,57 +266,13 @@ export function VirtualGridTable<TData extends object>({
     overscan: 4,
   })
 
+  const findEnabled = nativeFind && resolvedDisplayMode === 'table'
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => rowHeight,
-    overscan: 12,
-  })
-
-  // Native find. The index holds the text of every row of the row model, in the order that the table shows it. It is
-  // built again when the rows change (sort, filter, expand, new data) or a column changes size.
-  const findEnabled = nativeFind && resolvedDisplayMode === 'table'
-  const findColumns = useMemo<NativeFindColumn[]>(() => {
-    const padding = CELL_PADDING_REM * (parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16)
-    let left = edgeGutter
-    return visibleColumns.map((column) => {
-      const size = column.getSize()
-      const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
-      const out: NativeFindColumn = { start: left + padding, end: left + size - padding, align: meta.numeric ? 'end' : 'start' }
-      left += size
-      return out
-    })
-    // `columnSizing` is the state behind `column.getSize()`
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleColumns, columnSizing, edgeGutter])
-  // The cell texts of a row do not change when the rows move, so they are kept per row (a sort or a filter reuses them).
-  // They do change when a column definition or the visible columns change.
-  const findCellCache = useMemo(() => new WeakMap<object, readonly string[]>(), [columns, visibleColumns])
-  const getRowCells = useCallback(
-    (index: number): readonly string[] => {
-      const row = rows[index]
-      let cells = findCellCache.get(row.original)
-      if (!cells) {
-        cells = visibleColumns.map((column) => {
-          const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
-          return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
-        })
-        findCellCache.set(row.original, cells)
-      }
-      return cells
-    },
-    [rows, visibleColumns, findCellCache],
-  )
-  useFindIndex(tableContainerRef, tableInnerRef, {
-    enabled: findEnabled,
-    rowCount: rows.length,
-    rowHeight,
-    rowTop: table.getHeaderGroups().length * rowHeight,
-    getRowCells,
-    columns: findColumns,
-    // above the cells (`z-index` 24 for sticky cells), below the header (30)
-    zIndex: 26,
-    onFind,
+    // Native find swaps rows in 10-row bands (and draws all columns for the pinned hit band), so keep overscan small.
+    overscan: findEnabled ? 2 : 12,
   })
 
   const cardGroupVirtualizer = useVirtualizer({
@@ -347,9 +310,15 @@ export function VirtualGridTable<TData extends object>({
   )
   const lastLeftStickyIndex = activeStickyIndices.length > 0 ? activeStickyIndices[activeStickyIndices.length - 1] : -1
 
-  const subheaderRows = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => (isSubheaderRow ? isSubheaderRow(row) : false))
+  const subheaderRows = useMemo(
+    () =>
+      isSubheaderRow
+        ? rows
+            .map((row, index) => ({ row, index }))
+            .filter(({ row }) => isSubheaderRow(row))
+        : [],
+    [rows, isSubheaderRow],
+  )
 
   const candidateSubheaders = subheaderRows.filter(
     ({ row, index }) => (canSubheaderStick ? canSubheaderStick(row) : true) && index * rowHeight <= scrollTop,
@@ -364,18 +333,53 @@ export function VirtualGridTable<TData extends object>({
   const renderIndexSet = new Set<number>([...stickyIndices, ...virtualColumns.map((item) => item.index)])
   const renderIndices = Array.from(renderIndexSet).sort((a, b) => a - b)
 
-  const firstRenderIndex = renderIndices[0] ?? 0
-  const lastRenderIndex = renderIndices[renderIndices.length - 1] ?? -1
+  // Native find. The index holds the text of every row of the row model, in the order that the table shows it. It is built
+  // again when the rows change (sort, filter, expand, new data). Rows near the view draw visible and sticky columns as real
+  // cells while the index keeps non-rendered columns. Cell texts are cached per row object and invalidated when columns or
+  // row expansion state change.
+  const findCellCache = useMemo(() => new WeakMap<Row<TData>, readonly string[]>(), [columns, visibleColumns, effectiveExpanded])
+  const getRowCells = useCallback(
+    (index: number): readonly string[] => {
+      const row = rows[index]
+      let cells = findCellCache.get(row)
+      if (!cells) {
+        cells = visibleColumns.map((column) => {
+          const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
+          return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
+        })
+        findCellCache.set(row, cells)
+      }
+      return cells
+    },
+    [rows, visibleColumns, findCellCache],
+  )
+  const headerHeight = table.getHeaderGroups().length * rowHeight
+  const viewFirst = virtualRows.length ? virtualRows[0].index : 0
+  const viewLast = virtualRows.length ? virtualRows[virtualRows.length - 1].index : -1
+  const findPerChunk = 10
+  const viewBands = useMemo(
+    () => bandsOfRows(viewFirst, viewLast, rows.length, findPerChunk),
+    [viewFirst, viewLast, rows.length],
+  )
+  // The columns that the real rows in view draw: the index keeps the text of the other columns.
+  const allColumnsRendered = renderIndices.length === visibleColumns.length
+  const renderKey = allColumnsRendered ? '' : renderIndices.join(',')
+  const realCells = useMemo(() => (findEnabled && !allColumnsRendered ? renderIndices : null), [findEnabled, allColumnsRendered, renderKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { find: findCore, realBands, pin } = useFindIndex(tableInnerRef, {
+    enabled: findEnabled,
+    realCells,
+    rowCount: rows.length,
+    rowHeight,
+    rowTop: headerHeight,
+    getRowCells,
+    rowsPerChunk: findPerChunk,
+    viewBands,
+    onFind,
+  })
 
-  const leftPad = colStarts[firstRenderIndex] ?? 0
-  const rightPad =
-    lastRenderIndex >= 0
-      ? totalColWidth - (colStarts[lastRenderIndex] + (visibleColumns[lastRenderIndex]?.getSize() ?? 0))
-      : 0
-
-  const topSpacer = virtualRows.length > 0 ? virtualRows[0].start : 0
+  const topSpacer = !findEnabled && virtualRows.length > 0 ? virtualRows[0].start : 0
   const bottomSpacer =
-    virtualRows.length > 0 ? rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end : 0
+    !findEnabled && virtualRows.length > 0 ? rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end : 0
 
   const trackForIndex = (index: number): string => {
     const column = visibleColumns[index]
@@ -391,8 +395,31 @@ export function VirtualGridTable<TData extends object>({
     return `minmax(${minPx}px, 1fr)`
   }
 
-  const renderedTracks = renderIndices.map((index) => trackForIndex(index))
-  const gridTemplateColumns = `${edgeGutter}px ${leftPad}px ${renderedTracks.join(' ')} ${rightPad}px ${edgeGutter}px`
+  // The grid of a row that draws the columns `indices`. A column that is not drawn leaves space: a gap track of its width keeps
+  // the drawn columns on their places (a column between two drawn columns, for example under the sticky columns).
+  const layoutOf = (indices: readonly number[]) => {
+    const colEnd = (index: number) => colStarts[index] + (visibleColumns[index]?.getSize() ?? 0)
+    const gapBefore = (position: number): number =>
+      position === 0 ? 0 : Math.max(0, colStarts[indices[position]] - colEnd(indices[position - 1]))
+    const first = indices[0] ?? 0
+    const last = indices[indices.length - 1] ?? -1
+    const leftPad = colStarts[first] ?? 0
+    const rightPad = last >= 0 ? totalColWidth - colEnd(last) : 0
+    const tracks = indices.flatMap((index, position) => {
+      const gap = gapBefore(position)
+      return gap > 0 ? [`${gap}px`, trackForIndex(index)] : [trackForIndex(index)]
+    })
+    return {
+      gridTemplateColumns: `${edgeGutter}px ${leftPad}px ${tracks.join(' ')} ${rightPad}px ${edgeGutter}px`,
+      renderCells: (render: (index: number) => ReactNode): ReactNode[] =>
+        indices.flatMap((index, position) => (gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" />, render(index)] : [render(index)])),
+    }
+  }
+  const viewLayout = layoutOf(renderIndices)
+  const { gridTemplateColumns, renderCells } = viewLayout
+  // The band of the last find hit draws every column: the match may lie in a column that the view does not draw.
+  const allIndices = useMemo(() => visibleColumns.map((_, index) => index), [visibleColumns])
+  const fullLayout = findEnabled && pin >= 0 ? layoutOf(allIndices) : null
 
   const stickyStyle = (stickyLeft: number): CSSProperties =>
     ({ '--sticky-left': `${edgeGutter + stickyLeft}px` }) as CSSProperties
@@ -414,6 +441,67 @@ export function VirtualGridTable<TData extends object>({
     scrollEl.scrollTo({ left: maxLeft })
     hasAppliedInitialAutoScrollRef.current = true
   }, [autoScrollX, resolvedDisplayMode])
+
+  const renderBodyRow = (rowIndex: number, allColumns = false): ReactNode => {
+    const virtualRow = { index: rowIndex }
+    const layout = allColumns ? (fullLayout ?? layoutOf(allIndices)) : viewLayout
+      const row = rows[virtualRow.index]
+      const cells = row.getVisibleCells()
+      const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
+
+      const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
+      const isSourceUnderStickyOverlay =
+        showStickySubheaderOverlay && rowIsSubheader && row.id === activeStickySubheaderId
+
+      return (
+        <div
+          key={row.id}
+          data-row={virtualRow.index}
+          className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
+            isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
+          }${virtualRow.index === rows.length - 1 ? ' is-last-row' : ''}`}
+          style={{ gridTemplateColumns: layout.gridTemplateColumns, height: rowHeight }}
+        >
+          <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
+          <div aria-hidden="true" />
+
+          {layout.renderCells((index) => {
+            const column = visibleColumns[index]
+            const cell = cellsByColumnId.get(column.id)
+            const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+            const numericClass = meta.numeric ? ' cell-numeric' : ''
+            const stickyClass = meta.sticky ? ' sticky-col' : ''
+            const leftShadowClass = meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
+            const resizeHighlightClass = column.id === highlightedResizeColumnId ? ' col-resize-highlight' : ''
+            const stickyLeft = stickyLeftById.get(column.id) ?? 0
+
+            if (!cell) {
+              return (
+                <div
+                  key={`missing-${row.id}-${column.id}`}
+                  className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
+                  style={stickyStyle(stickyLeft)}
+                  aria-hidden="true"
+                />
+              )
+            }
+
+            return (
+              <div
+                key={cell.id}
+                className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
+                style={stickyStyle(stickyLeft)}
+              >
+                <span className="sticky-surface">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
+              </div>
+            )
+          })}
+
+          <div aria-hidden="true" />
+          <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" />
+        </div>
+      )
+  }
 
   if (resolvedDisplayMode === 'card') {
     const hasActualValue = (row: Row<TData>, columnId: string): boolean => {
@@ -494,19 +582,30 @@ export function VirtualGridTable<TData extends object>({
 
   return (
     <div className="table-wrap" ref={tableContainerRef}>
-      <div className="table-inner" ref={tableInnerRef} style={{ width: `max(${totalColWidth + edgeGutter * 2}px, 100%)` }}>
+      <div
+        className={`table-inner${findEnabled ? ' is-native-find' : ''}`}
+        ref={tableInnerRef}
+        style={
+          {
+            width: `max(${totalColWidth + edgeGutter * 2}px, 100%)`,
+            '--row-height': `${rowHeight}px`,
+            '--header-height': `${headerHeight}px`,
+            ...(findEnabled ? { height: headerHeight + rows.length * rowHeight } : null),
+          } as CSSProperties
+        }
+      >
         {table.getHeaderGroups().map((headerGroup) => (
           <div
             key={headerGroup.id}
             className={`grid-row header-row${scrollTop > 0 ? ' is-vertically-sticky' : ''}${
               !hasActiveStickySubheader && scrollTop > 0 ? ' top-sticky-shadow' : ''
             }`}
-            style={{ gridTemplateColumns }}
+            style={{ gridTemplateColumns, height: rowHeight }}
           >
             <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
             <div aria-hidden="true" />
 
-            {renderIndices.map((index) => {
+            {renderCells((index) => {
               const column = visibleColumns[index]
               const header = headerGroup.headers[column.getIndex()]
               const meta = (column.columnDef.meta ?? {}) as ColumnMeta
@@ -582,12 +681,13 @@ export function VirtualGridTable<TData extends object>({
         ))}
 
         {showStickySubheaderOverlay && activeStickySubheaderRow ? (
-          <div className="department-sticky-overlay">
-            <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns }}>
+          // The overlay repeats the text of a group row that lies in the table as well: the find bar must skip this copy.
+          <div className="department-sticky-overlay" style={{ top: headerHeight }} {...(findEnabled ? { inert: '' as unknown as boolean } : null)}>
+            <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns, height: rowHeight }}>
               <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
               <div aria-hidden="true" />
 
-              {renderIndices.map((index) => {
+              {renderCells((index) => {
                 const column = visibleColumns[index]
                 const cell = activeStickySubheaderRow.getVisibleCells().find((candidate) => candidate.column.id === column.id)
                 const meta = (column.columnDef.meta ?? {}) as ColumnMeta
@@ -627,64 +727,19 @@ export function VirtualGridTable<TData extends object>({
 
         {topSpacer > 0 ? <div style={{ height: `${topSpacer}px` }} aria-hidden="true" /> : null}
 
-        {virtualRows.map((virtualRow) => {
-          const row = rows[virtualRow.index]
-          const cells = row.getVisibleCells()
-          const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
-
-          const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
-          const isSourceUnderStickyOverlay =
-            showStickySubheaderOverlay && rowIsSubheader && row.id === activeStickySubheaderId
-
-          return (
-            <div
-              key={row.id}
-              data-row={virtualRow.index}
-              className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
-                isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
-              }${virtualRow.index === rows.length - 1 ? ' is-last-row' : ''}`}
-              style={{ gridTemplateColumns }}
-            >
-              <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
-              <div aria-hidden="true" />
-
-              {renderIndices.map((index) => {
-                const column = visibleColumns[index]
-                const cell = cellsByColumnId.get(column.id)
-                const meta = (column.columnDef.meta ?? {}) as ColumnMeta
-                const numericClass = meta.numeric ? ' cell-numeric' : ''
-                const stickyClass = meta.sticky ? ' sticky-col' : ''
-                const leftShadowClass = meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
-                const resizeHighlightClass = column.id === highlightedResizeColumnId ? ' col-resize-highlight' : ''
-                const stickyLeft = stickyLeftById.get(column.id) ?? 0
-
-                if (!cell) {
-                  return (
-                    <div
-                      key={`missing-${row.id}-${column.id}`}
-                      className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
-                      style={stickyStyle(stickyLeft)}
-                      aria-hidden="true"
-                    />
-                  )
-                }
-
-                return (
-                  <div
-                    key={cell.id}
-                    className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
-                    style={stickyStyle(stickyLeft)}
-                  >
-                    <span className="sticky-surface">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
-                  </div>
-                )
-              })}
-
-              <div aria-hidden="true" />
-              <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" />
-            </div>
-          )
-        })}
+        {findEnabled ? (
+          <BandPortals
+            find={findCore}
+            bands={realBands}
+            rowCount={rows.length}
+            rowHeight={rowHeight}
+            rowTop={headerHeight}
+            rowsPerChunk={findPerChunk}
+            render={(band, first, end) => Array.from({ length: end - first }, (_, j) => renderBodyRow(first + j, band === pin))}
+          />
+        ) : (
+          virtualRows.map((virtualRow) => renderBodyRow(virtualRow.index))
+        )}
 
         {bottomSpacer > 0 ? <div style={{ height: `${bottomSpacer}px` }} aria-hidden="true" /> : null}
       </div>

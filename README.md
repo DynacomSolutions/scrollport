@@ -1,28 +1,39 @@
 # Scrollport
 
-Scrollport makes the native browser find bar (Ctrl+F or Cmd+F) work in a virtual list. A grid of 100000 rows draws only the rows in view. The find bar still finds every row, shows the true number of matches, and Enter walks the matches in order while the grid follows.
+Scrollport makes the native browser find bar (Ctrl+F or Cmd+F) work in a virtual list. A grid of 100000 rows draws only the rows near the view. The find bar still finds every row, shows the true number of matches, and Enter walks the matches in order while the grid follows. The browser draws its own highlight on the real cell text.
 
-It has a framework-free core, a React hook, a React grid component and a native find mode for the TanStack table in this repository. There is no find box of its own: the user keeps the browser find bar.
+It provides a framework-free core, a React hook, a React grid component, and a native find mode for the TanStack table in this repository. It adds no custom find box. The user keeps the native browser find bar.
 
-> Two demos, 100000 rows each. Run `npm run dev`, press Ctrl+F and type `qx7r0099999` (the last row), `qx7r0050000` or `berlin` in the grid demo. Open `?demo=table` for the rich table and search `sophia.ward971` (the last row), `bennett81` (100 matches) or `berlin` (12536 matches).
+> Two demos hold 100000 rows each. Run `npm run dev`, press Ctrl+F, and search `qx7r0099999` (last row), `qx7r0050000`, or `berlin` in the grid demo. Open `?demo=table` for the rich table and search `sophia.ward971` (last row), `bennett81`, or `berlin`.
 
 ## Why native find breaks in virtual lists
 
-A virtual list draws only the rows that are in view. The other rows do not exist in the page. The browser find bar can match only text that is in the DOM, so it reports "no matches" for most of the list.
+A virtual list draws only the rows in view. The other rows do not exist in the DOM. The browser find bar matches only text in the DOM, so it reports no matches for most of the list.
 
-The usual fix is a search box of your own. That loses the find bar, its match counter, its keyboard shortcuts and the habits of the user. A page cannot learn what the user typed in the find bar, so the page cannot build the missing rows on demand. Chrome never tells the page. Firefox does tell the page in some cases, but not for pasted text.
+A custom search box replaces the native find bar. That loses the native match counter, keyboard shortcuts, and user habits. A page cannot read what the user types in the find bar, so it cannot build missing rows on demand. Chrome never tells the page the query. Firefox exposes it through the selection in some cases, but not for pasted text.
 
 ## How Scrollport solves it
 
-Scrollport keeps the text of all rows in the DOM, but not as rows:
+Rows stay virtual. Only the rows near the view exist as real cells. The text of all other rows stays in a hidden index. The index only prompts the native match and is never shown.
 
-- The text is in a few **index chunks**: 100 rows per chunk, one text node per chunk, one line per row, a tab between the cells.
-- Almost all chunks have `hidden="until-found"`. They cost no layout and no scroll height.
-- The grid draws only the row backgrounds in view. The chunks near the view are shown over them, so the text you see is the index text.
-- When the find bar hits a hidden chunk, the browser shows it, fires `beforematch` and scrolls the grid to the match. Scrollport keeps the chunk of the last hit until the next hit.
-- Firefox gives the find text to the page through the selection. When a query touches at most 100 chunks, Scrollport drops all other chunks (sparse mode). This keeps the document small. Firefox loses Enter presses after a wrap when the document holds too much text. Scrollport chooses this mode by behaviour, never by user agent.
+- **Hidden index chunks.** The index splits rows into chunks of 10 rows (`DEFAULT_ROWS_PER_CHUNK = 10`). Each chunk holds one text node with one line per row and tabs between cells. Every chunk has `hidden="until-found"`, so it costs no layout and no scroll height.
+- **One source of text per row.** A band is the rows of one chunk. Each row's text exists in one place only: in its real cells, or in its index line, never in both. For a real band that draws only visible columns, the hidden off-screen columns sit inside each row element (`data-sp-row`) in ascending row order. The match total stays exact.
+- **Swap on `beforematch`.** When the find bar matches text in a hidden chunk, the browser fires `beforematch` before it shows the match. Scrollport calls `onReveal` (`flushSync` in React) to render that band as real cells and clear its index text synchronously. Chrome searches again onto the real cell and paints its active highlight there. The next animation frame re-hides the emptied chunk.
+- **Pinned match band.** The band of the last hit stays real (with all columns rendered) until the next hit on another band, Escape (in both Chrome and Firefox), `reset()`, or a new index.
+- **DOM order for Find Next and Find Back.** Each real band host (`data-sp-rows`) sits directly after its chunk (`data-sp-chunk`) on forward reveals and directly before its chunk on backward reveals relative to the active or visible bands. Partial-column bands prepend per-row hidden cells inside each row element so native Find visits rows in ascending row order and reaches the first off-screen match on the row.
+- **Firefox selection, horizontal scroll, and sparse mode.** Firefox exposes the matched text through the page selection. After the swap, Scrollport moves the selection to the same match in the real cell (counting across all columns, including already-rendered ones) and scrolls the cell into view horizontally. When a query touches at most 1000 chunks (`DEFAULT_SPARSE_MAX_CHUNKS = 1000`), Scrollport detaches all other chunks (sparse mode) and updates only changed bands on scroll. Pressing Escape or Ctrl+F (Cmd+F) resets sparse mode so new queries can match every chunk. Scrollport chooses sparse mode by behaviour, never by user agent.
 
-The find bar total is the true total, with no cap on the page side. The cost is memory: all row text sits in the page (see "Known limits").
+The find bar total is the true total, with no cap on the page side. The cost is memory because all row text stays in the DOM (see "Known limits").
+
+### What the browser does at the swap
+
+Checked in headful Chrome 157 (real find bar on Xvfb) with a small test page:
+
+| Swap timing | Result |
+|---|---|
+| Rows drawn and index line cleared inside `beforematch` | The active highlight lands on the real cell and the counter is exact (`1/1`, `1/22`). Chrome searches again after the event and matches the real cell text. |
+| Same swap in a later task (scroll event or `requestAnimationFrame`) | The old match collapses. No highlight appears until the next Enter press. |
+| Chrome gives no query and no row index | The page cannot identify the single row, so it renders the full 10-row band as real cells. |
 
 ## Quick start
 
@@ -33,7 +44,7 @@ npm test           # unit tests
 npm run build      # static site in dist/, works under any sub-path
 ```
 
-The code lives in `src/scrollport/`. The package is not on npm yet: copy the folder or import it from the repository.
+The library lives in `src/scrollport/`. It is not on npm yet: copy the folder or import it from this repository.
 
 ### React
 
@@ -54,134 +65,115 @@ export function People() {
 ```ts
 import { createNativeFind } from './scrollport/core'
 
-// scroller: the element that scrolls. host: a child with position: relative
-// and a height of rowCount * rowHeight.
+// host: an element inside the scroller with position: relative and height rowCount * rowHeight.
 const find = createNativeFind({
-  scroller,
   host,
   rowCount: 100_000,
   rowHeight: 32,
   getRowText: (i) => `id${i}\tAda\tLovelace`,
+  // Draw the band rows into find.bandHost(band) synchronously, then call setRealBands.
+  onReveal: (band, first, end) => {
+    drawRows(find.bandHost(band), first, end)
+    find.setRealBands([...viewBands, band])
+  },
 })
-// ... draw the rows in view yourself ...
+// On every scroll: draw visible bands into their band hosts and call find.setRealBands(viewBands) in the same task.
 find.destroy()
 ```
 
-You draw the rows in view. Scrollport adds the text. Draw only backgrounds (no text) in the rows, or the find bar counts a row twice.
+Draw the rows you pass to `setRealBands` as real text inside `find.bandHost(band)`. Give each row element a `data-row="<index>"` attribute. The rendered cell text must match `getRowText` or `getRowCells`, or the find bar counts a row twice or misses it. Use `find.audit(query)` in tests to verify this invariant.
 
 ### A table with rich cells (`VirtualGridTable`)
 
-`VirtualGridTable` (TanStack table and virtual, avatars, links, pills, sticky columns, grouped rows) has a `nativeFind` prop. Open `?demo=table` for the demo with 100000 rows.
+`VirtualGridTable` (TanStack Table and Virtual, avatars, links, pills, sticky columns, and grouped rows) supports a `nativeFind` prop. Open `?demo=table` for the 100000-row demo.
 
 ```tsx
 const columns: ColumnDef<User>[] = [
   {
     accessorKey: 'email',
     header: 'Email',
-    // The text that the cell shows. Without findText the index holds String(row.getValue(columnId)).
+    // Text that the cell shows. Without findText, the index uses String(row.getValue(columnId) ?? '').
     meta: { findText: (row) => row.original.email } satisfies ColumnMeta<User>,
-    // The cell draws its text with IndexedText: inert text that the find bar skips.
     cell: ({ row }) => <IndexedText text={row.original.email} />,
   },
 ]
 
-<VirtualGridTable data={users} columns={columns} nativeFind />
+<VirtualGridTable tableId="users" data={users} columns={columns} nativeFind />
 ```
 
 How it works:
 
-- The row text is **one line per row of the row model**, in the order that the table shows it: after sorting, filtering and expanding. A tree table indexes the group row and its expanded sub rows. Collapsed rows are not in the index.
-- The cells of a line are **placed at the column edges** with tab characters. The index font is monospace, so the width of a text is known. The line of a row therefore puts every cell within half a tab stop (10 px) of the real cell. Right aligned (numeric) columns align to the right edge.
-- The index text is **transparent** and lies over the real cells. The real cells draw their text with `IndexedText`: the text is in the page but `inert`, so the find bar does not count it. Without this, each row in view would match twice.
-- A find hit opens its chunk and the browser scrolls the table (down and across) to the match. The browser highlight of the match is then painted over the real cell, with the matched characters in the text colour.
-- The index is built again when the rows change (sort, filter, expand, new data) or a column changes size. Cell texts are kept per row, so a sort or a filter only joins them again.
-- `nativeFind` gives every column the width of its `size`. A flexible column (`1fr`) would move the cells away from the index. A table that is narrower than its columns total leaves the free space empty on the right.
+- **Row model order.** The index holds one line per row of the table row model, after sorting, filtering, and expanding. A tree table indexes group rows and expanded sub-rows. Collapsed rows are not in the index.
+- **Virtual rows and columns.** Rows near the view render in 10-row bands with only the visible and sticky columns. The index keeps the text of the non-rendered columns for those rows. The pinned match band renders all columns so the browser can scroll horizontally to any matched cell.
+- **Real cell text.** `IndexedText` renders a plain inline element. Each cell's visible text must match its `meta.findText` value so the find bar counts matches accurately. The sticky group-row overlay is marked `inert` so its duplicate text adds no match.
+- **Rebuilds and caching.** The index rebuilds when rows or visible columns change. Cell texts are cached per row object (`WeakMap`), so sorting or filtering reuses them. Column resize applies on pointer release (`columnResizeMode: 'onEnd'`).
+- **Fixed column widths.** `nativeFind` gives every column its pixel `size` instead of a flexible `1fr` track.
 
-Cost of the demo (100000 users, 25 columns, 100007 rows with the group rows), measured in Chromium 157 on a Linux host (16 cores) at two loads:
-
-| What | Value |
-|---|---|
-| Index text in the page | 39.1 MB in 1001 chunks (the 6 column grid demo: about 4 MB) |
-| First build, with the formatting of all cells | 3.3 to 4.5 s at a host load average of 60. 13.8 s at a load average of 300 |
-| Build again after a sort, a collapse or an expand | 1.3 to 1.8 s (2 to 4 s from the click to the new index) |
-| JS heap, fresh browser | 0.7 GB after the load. Each build again adds about 0.3 GB until the next garbage collection (0.9 GB after one) |
-| Memory, all processes of the browser | 2.2 GB in a fresh browser. A renderer that loaded the page 3 times reached 6 to 8 GB |
-
-The build runs on the main thread. During a build the page does not respond. Changing the data while the find bar is open ends the current find: the old chunks leave the page.
-
-`VirtualGridTable` props for this: `nativeFind`, `onFind(find | null)` (the core object, for tests and tools) and `defaultExpanded` (start with every group row expanded). `ColumnMeta.findText(row)` gives the text of a cell.
+`VirtualGridTable` props for native find: `nativeFind`, `onFind(find | null)` (exposes the core object for tests and tools), and `defaultExpanded` (starts with every group row expanded when no saved state exists). `ColumnMeta.findText(row)` provides the text of a formatted cell.
 
 ## API
 
-### `createNativeFind(options): NativeFind` (`core.ts`)
+### `createNativeFind(options): NativeFind` (`src/scrollport/core.ts`)
 
 | Option | Type | Meaning |
 |---|---|---|
-| `scroller` | `HTMLElement` | The element that scrolls. |
-| `host` | `HTMLElement` | Child of the scroller with `position: relative` and a height of `rowCount * rowHeight`. The index goes here. |
+| `host` | `HTMLElement` | Element inside the scroller with `position: relative` and full list height. Holds index chunks and band hosts. |
 | `rowCount` | `number` | Number of rows. |
-| `rowHeight` | `number` | Row height in px. The index uses it as its line height. |
-| `getRowText` | `(row) => string` | Text of one row. Separate the cells with a tab. Line breaks become spaces. Use this (a visible index) or `getRowCells` with `columns`. |
-| `getRowCells` | `(row) => string[]` | Text of the cells of one row, for a transparent index over rows that draw their own text. Tabs and line breaks in a cell become spaces. |
-| `columns` | `{ start, end, align? }[]` | Text area of each column in px from the left edge of the host. `align: 'end'` for right aligned cells. Needed with `getRowCells`. |
-| `rowTop` | `number` | Distance from the top of the host to row 0, for example a sticky header. Default 0. |
-| `tabQuantum` | `number` | Distance between tab stops of the transparent index in px. Smaller is more exact and costs more text. Default 20. |
-| `charWidth` | `number` | Width of one index character in px. Measured when not set. |
-| `zIndex` | `number` | `z-index` of the transparent index. It must be above the cells and below a sticky header. Default 1. |
-| `rowsPerChunk` | `number` | Default 100. |
-| `sparseMaxChunks` | `number` | Most chunks that a query may touch to switch to sparse mode. Default 100. |
-| `tabSize` | `number` | Column width in px. Default 120. |
-| `indent` | `number` | Left padding of the text in px. Default 8. |
-| `onActiveRow` | `(row) => void` | The browser moved the selection onto a row. Firefox does this for the find match. Chrome does not. |
+| `rowHeight` | `number` | Row height in px. Used as the chunk line height so revealed lines sit on their rows. |
+| `rowTop` | `number` | Distance in px from the top of `host` to row 0 (for example a sticky header). Default `0`. |
+| `getRowText` | `(row: number) => string` | Text of one row, with tabs between cells. Line breaks become spaces. Discriminated union: provide either `getRowText` or `getRowCells`. |
+| `getRowCells` | `(row: number) => readonly string[]` | Cell texts of one row in column order. Tabs and line breaks become spaces. Discriminated union: provide either `getRowCells` or `getRowText`. |
+| `rowsPerChunk` | `number` | Positive integer rows per band and per index chunk. Default `10` (`DEFAULT_ROWS_PER_CHUNK`). |
+| `sparseMaxChunks` | `number` | Maximum chunks a query may touch to enter sparse mode (Firefox). Default `1000` (`DEFAULT_SPARSE_MAX_CHUNKS`). |
+| `onReveal` | `(band: number, first: number, end: number) => void` | Called inside `beforematch` for hidden `band` (rows `first` to `end`, exclusive). Render the band into `bandHost(band)` and call `setRealBands` before returning. |
+| `onActiveRow` | `(row: number) => void` | Called when the browser moves the selection onto a row (Firefox only). |
+| `onReset` | `() => void` | Called on Escape or `reset()`. Release the pinned match band here. |
 
-The returned object has `mode` (`'full'` or `'sparse'`), `query` (the find text, only in Firefox), `chunkCount`, `textLength` (characters of index text), `buildMs`, `attachedChunks`, `reset()`, `audit(query)` and `destroy()`. `audit` counts what native find can match for a query and compares it with the data. The tests use it.
+The returned `NativeFind` object exposes:
 
-The module also exports the pure helpers `chunkCount`, `chunkOfRow`, `rowsOfChunk`, `rowAtOffset`, `chunksOfQuery`, `cleanLine`, `cleanCell` and `alignCells` (the line of a transparent index).
+- `mode`: `'full' | 'sparse'`
+- `query`: last find query from the browser selection (Firefox only, empty in Chrome)
+- `chunkCount`, `rowsPerChunk`, `rowCount`
+- `textLength`: total characters of index text
+- `buildMs`: time in ms to build the index
+- `attachedChunks`: number of chunks currently attached to `host`
+- `realBands`: `ReadonlySet<number>` of bands currently marked real
+- `bandHost(band)`: returns the container `HTMLElement` for the real rows of `band`
+- `setRealBands(bands, cells?, fullBands?)`: marks which bands are real in the same task as the DOM update. `cells` lists the column indices rendered by those rows so the index retains the other columns. `fullBands` render all columns regardless of `cells`.
+- `reset()`: returns to `'full'` mode, clears `query`, and calls `onReset`
+- `audit(query)`: returns a `NativeFindAudit` comparing findable DOM matches against the data (`expected`, `expectedOccurrences`, `findable`, `total`, `missing`, `duplicates`, `extra`, `other`, `corrupt`, `realMatches`)
+- `destroy()`: removes listeners, chunks, and band hosts
 
-### `useFindIndex`, `IndexedText`, `useNativeFind` and `NativeFindGrid` (`react.tsx`)
+The module also exports the constants `DEFAULT_ROWS_PER_CHUNK` (`10`) and `DEFAULT_SPARSE_MAX_CHUNKS` (`1000`), the types `NativeFindMode`, `NativeFindBase`, `NativeFindSource`, `NativeFindOptions`, `NativeFindAudit`, `NativeFind`, and `SelectedHit`, and the pure helpers `chunkCount`, `chunkOfRow`, `rowsOfChunk`, `cleanLine`, `cleanCell`, `rowAtOffset`, `chunksOfQuery`, `realLine`, `hitOfSelection`, and `rangeOfHit`.
 
-`useFindIndex(scrollerRef, hostRef, options)` builds the index inside a scroller and a host that you render, and builds it again when `rowCount`, an accessor or `columns` change. It takes the options of the core (without the elements) plus `enabled`, `activeRowMs` and `onFind`. Pass stable functions and a stable `columns` array. `VirtualGridTable` uses it.
+### `useFindIndex`, `BandPortals`, `useNativeFind`, `NativeFindGrid`, and `IndexedText` (`src/scrollport/react.tsx`)
 
-`IndexedText({ text, as?, className? })` draws inert text that the find bar skips. Use it for all text in the cells of a table with a transparent index.
+- `useFindIndex(hostRef, options)`: creates and removes the core index inside `hostRef`. Rebuilds when `rowCount`, `rowHeight`, `rowTop`, accessors, or chunk options change (`onFind` is stored in a ref so inline callbacks never trigger a rebuild). Takes `NativeFindBase` (without `host`, `onReveal`, `onActiveRow`, and `onReset`), `NativeFindSource` (`getRowText` or `getRowCells`), plus `enabled` (default `true`), `viewBands` (stable array of visible bands), `realCells` (stable array of rendered column indices, default `null` for all columns), and `onFind`. Returns `{ find, realBands, pin }`, where `pin` is the band of the last hit (`-1` when none or out of range). Uses `flushSync` inside `onReveal` and updates `setRealBands` in `useLayoutEffect`.
+- `bandsOfRows(first, last, rowCount, rowsPerChunk)`: returns the band indices covering rows `first` to `last` (inclusive).
+- `BandPortals({ find, bands, render, rowCount, rowHeight, rowTop?, rowsPerChunk? })`: renders each real band into `find.bandHost(band)` with `createPortal` (skipping out-of-range bands). Before `find` is ready, it renders each band inside a positioned wrapper so the first paint is not empty.
+- `useNativeFind(options)`: connects a scroller and host element for a custom grid. Takes `rowCount`, `rowHeight`, `getRowText` or `getRowCells`, `rowsPerChunk`, `sparseMaxChunks`, `realCells`, `overscan` (default `4`), and `onFind`. Returns `{ scrollerRef, hostRef, find, realBands, pin, rowsPerChunk }`. Pass a stable row accessor.
+- `NativeFindGrid`: virtual grid component. Props: `rowCount`, `columns`, `getRow(row) => readonly string[]`, `rowHeight` (`32`), `columnWidth` (`120`), `height` (`'min(960px, 60vh)'`), `id`, `className`, `onFind`. Passes `getRowCells: getRow` directly so cell values containing tabs stay in one column.
+- `IndexedText({ text, className?, as? })`: renders plain inline cell text (`'span' | 'strong' | 'mark'`, default `'span'`). Real rows hold normal DOM text that the find bar matches and highlights directly.
 
-`useNativeFind` takes the same options (without `scroller`, `host` and `onActiveRow`) plus `activeRowMs` and `onFind`. It returns `scrollerRef`, `hostRef`, the rows to draw (`first`, `end`) and `activeRow`. Pass a stable `getRowText`: the index is built again when it changes.
+## Browser scope
 
-`NativeFindGrid` props: `rowCount`, `columns`, `getRow(row) => string[]`, `rowHeight` (32), `columnWidth` (120), `height`, `id`, `className`, `onFind`.
-
-## Browser support
-
-Measured with the real browser find bar (real key presses, real clipboard, screenshots of the bar), on Linux, against the built demo with 100000 rows. Each far-row run types or pastes one query, then presses Enter 34 and 117 times and checks the bar text and the row of the active match.
-
-| Browser | Far rows (70 runs) | Old regression set | What the bar shows |
-|---|---|---|---|
-| Chromium 157.0.8103.38 | 69 of 70 | 21 of 21 | The true total, up to 100,000 matches (`1/100,000`). |
-| Chrome 155.0.8059.84 | 70 of 70 (one run repeated once) | 21 of 21 | The true total, up to 100,000 matches. |
-| Firefox 160.0 | 68 of 70 | 22 of 22 | The true total up to 1000 matches. "More than 1,000 matches" above that. |
-
-The far-row set uses 7 queries, 10 runs each: typed at 100 ms per key (3 runs), typed at 30 ms (3), pasted (3) and typed with no delay (1). The queries are `qx7r0099999` (last row, 1 match), `qx7r0050000` (1 match), `qx7r00500` (100 matches), `qx7r00000` (100), `qx7r005` (10,000), `berlin` (5,261) and `qx7r` (100,000). A run passes when the bar total, the first match, the match after 34 Enter presses and the match after 117 presses all agree with the data, and the active match lies on the right row.
-
-The old regression set walks Enter presses at several speeds past the end of a match list, holds Enter for 13 s, types slowly, adds and removes characters, and checks the index with `audit`.
-
-Failed runs (all kept in the proof files): Chromium `qx7r0050000` typed at 30 ms, run 3: the bar was right (`1/1`) but the active mark was yellow, so the rig did not find it. Firefox `qx7r005` typed at 100 ms, runs 2 and 3: the bar said "1 of 1" instead of "More than 1,000 matches", and the row was right.
-
-Safari, macOS and mobile browsers are not tested.
+| Browser | Status | Notes |
+|---|---|---|
+| Headless Firefox 150 | Verified | Verified with `window.find`: `beforematch` fires, the selection moves to the real cell after the swap, and `audit` is exact. |
+| Real Chrome 156 (headful, Xvfb) | Verified | Verified at 5000 and 100000 rows: far queries, off-screen columns, multi-element cells, Find Next, Find Back, and Escape all show active highlights and monotonic counters. |
+| Safari, macOS, and mobile browsers | Not tested | Not yet verified. |
 
 ## Known limits
 
-- **Firefox, more than 1000 matches.** Firefox shows "More than 1,000 matches". It does not give a total. In about 1 search in 10 on a busy machine the bar shows "1 of 1" instead, while the highlighted row is right. The cause is in Firefox: a new count request ends the older one early. A page cannot switch this off.
-- **Firefox, many fast Enter presses at a wrap.** When the list of matches wraps (the last match, then the first), Firefox sometimes loses an Enter press or restarts its counter ("1 of 1"). The highlighted match is always real: the bar and the row agree. In the 100000 row table, with 33 ms between presses, 7 of 30 searches matched the expected position (Chromium 157: 28 of 30). With 10000 rows it was 12 of 20. With 1000 ms between presses it was 2 of 4. PR 1's own grid shows the same fault with few matches (10 matches: 12 of 16 runs passed on its build, 16 of 16 on this build in the same hour), so it is Firefox behaviour and not table specific. A person who presses Enter slowly is not affected.
-- **Firefox, slow typing.** An earlier test page with the same index failed the "slow typing, then many Enter presses past the end of a short match list" case in 3 of 3 runs. This build passed it in its one run. Treat it as not settled.
-- **Chromium, stall after repeated loads of the 100000 row table.** In one test, a Chromium renderer that had loaded the sorted demo table 3 times (8 GB resident, host load 100 to 300) stopped answering after the search text was typed. The find bar never showed a count, and the thread was inside Chrome's own code (the debugger could not interrupt it). A fresh browser for each run passed. It is not proven whether a normal host shows it.
-- **Chrome, rare faults.** In about 1 search in 14 for a query with one match, the mark can be yellow or the bar can start at `0/1` (1 run in 70 in the last test). A pasted query starts at `2` in about 1 in 70. On Chrome 155 the first Enter walk lost presses in some runs. The cause is not proven. A plain page without Scrollport showed the paste fault too.
-- **It does not scale to millions of rows.** Native find can match only text that is in the DOM. 100000 rows of 6 short columns are about 4 MB of text. The rich table demo (100000 users, 25 columns) is 39 MB of text and about 1 GB of JS heap (see "A table with rich cells"). The cost grows with rows and columns. A server-backed table cannot use this method: Chrome never tells the page the find text, so a page cannot load the right rows on demand.
-- **Plain text only.** The index holds text. In a table the real cells draw links, avatars and pills, and the index lies over them as transparent text. A cell that shows several lines (the user cell: a handle and a name) has one index line, so the highlight lies between the two lines.
-- **Table cell text is inert.** The real cells use `IndexedText`. Inert text cannot be selected with the mouse and assistive technology does not read it. Give the row another accessible name if you need this. Firefox finds text that CSS draws with `::before`, so CSS text does not work as a replacement.
-- **The table index follows the rows of the row model.** Collapsed group rows, rows that are filtered out and card mode (a narrow screen) are not searchable. The index is built again when the rows change.
-- **The highlight lies within half a tab stop (10 px) of the real cell, if the index text fits.** The index width of a text is its length times the width of a monospace character. A very wide character (CJK, emoji) or a text that is wider than its column moves the later cells of that row to the right. The columns must have a fixed width (`nativeFind` sets it). The two sticky columns stick when the table is scrolled across: a match in one of them is highlighted at its place in the scroll, not at the sticky place.
-- **No column headers in `NativeFindGrid`.** The grid draws row backgrounds and the index text. Columns are fixed-width tab stops. (`VirtualGridTable` has headers.)
-- **Not tested:** Safari, macOS, mobile.
+- **Synchronous swap requirement.** Real rows must render and `setRealBands` must run inside `beforematch` (React uses `flushSync`). Swapping in a later task causes Chrome to collapse the match.
+- **Memory scales with row text.** Native find matches only text in the DOM, so all row text stays in hidden index chunks. A server-backed table cannot load missing rows on demand because Chrome never exposes the find query.
+- **Plain text index.** The hidden index holds plain text. Every formatted cell must provide `meta.findText` matching its rendered text, or match counts will diverge.
+- **Row model scope.** Collapsed group rows, filtered rows, and mobile card mode are not indexed. Rebuilding the index after data changes runs on the main thread and ends an active find session.
+- **Firefox match counter cap.** Firefox displays "More than 1,000 matches" above 1000 matches and does not report an exact total. On busy hosts, rapid Enter presses across a wrap can occasionally drop a step or restart the counter.
+- **No column headers in `NativeFindGrid`.** `NativeFindGrid` renders row cells only. Use `VirtualGridTable` for headers, sorting, resizing, and grouped rows.
+- **Untested platforms.** Safari, macOS, and mobile browsers are not tested.
 
-The research behind this is in `spike/native-find/FINDINGS.md`.
+The research behind this approach is in `spike/native-find/FINDINGS.md`.
 
 ## Development
 
@@ -192,7 +184,7 @@ npm test
 npm run build
 ```
 
-CI runs the same four steps on every pull request and on every push to `main`.
+CI runs these four steps on every pull request and on every push to `main`.
 
 ## Licence
 
