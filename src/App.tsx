@@ -454,6 +454,17 @@ const getTableSubRows = (row: TableRow) => row.subRows
 const isDepartmentRow = (row: Row<TableRow>) => row.original.rowType === 'department'
 const canDepartmentStick = (row: Row<TableRow>) => row.original.rowType === 'department' && row.getIsExpanded()
 
+function parseThemeFromStorage(): 'dark' | 'light' {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light') {
+    return 'light'
+  }
+  try {
+    return window.localStorage.getItem('dynacom-theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+
 function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
   const initialSearchState = useMemo(() => parseSearchStateFromUrl(TABLE_ID), [])
   const initialSortingState = useMemo(() => parseSortingStateFromUrl(TABLE_ID), [])
@@ -462,6 +473,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
     return fromUrl !== 'off' ? fromUrl : parseAutoScrollXFromStorage(TABLE_ID)
   }, [])
   const initialDisplayMode = useMemo(() => parseDisplayModeFromStorage(TABLE_ID), [])
+  const [theme, setTheme] = useState<'dark' | 'light'>(parseThemeFromStorage)
   const [searchState, setSearchState] = useState<OmniSearchState>(initialSearchState)
   const [sorting, setSorting] = useState<SortingState>(initialSortingState)
   const [autoScrollX, setAutoScrollX] = useState<'left' | 'right' | 'off'>(initialAutoScrollX)
@@ -815,10 +827,20 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
     }
   }, [autoScrollX])
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      window.localStorage.setItem('dynacom-theme', theme)
+    } catch {
+      // Ignore storage errors when localStorage is unavailable.
+    }
+  }, [theme])
+
   const onFind = useCallback((find: NativeFind | null) => publishFindTest(find), [])
 
   const displayModeIcon = displayMode === 'table' ? '▦' : displayMode === 'card' ? '▤' : '◌'
   const xScrollIcon = autoScrollX === 'left' ? '⬅' : autoScrollX === 'right' ? '➡' : '↔'
+  const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
   const closeDropdown = (event: MouseEvent<HTMLButtonElement>) => {
     const details = event.currentTarget.closest('details')
     if (details) {
@@ -829,48 +851,72 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
   return (
     <div className="app-shell users-page">
       <section className="users-section">
-        <div className="users-toolbar">
-          <h2 className="users-title">Users ({usersCountLabel})</h2>
+        <header className="users-toolbar">
+          <div className="users-heading">
+            <h1 className="users-title">
+              <span className="users-title-accent">Scrollport</span>
+            </h1>
+            <span className="users-count">{usersCountLabel}</span>
+          </div>
 
           <div className="search-toolbar">
             <OmniSearchBar<UserRecord> columns={omniColumns} onChange={setSearchState} initialState={initialSearchState} />
             <div className="toolbar-dropdowns">
               <details className="icon-dropdown">
-                <summary className="icon-dropdown-trigger" aria-label="Display mode">
+                <summary className="icon-dropdown-trigger" aria-label="Display mode" title="Display mode">
                   <span>{displayModeIcon}</span>
                 </summary>
                 <div className="icon-dropdown-menu" role="menu" aria-label="Display mode options">
-                  <button type="button" onClick={(event) => { setDisplayMode('auto'); closeDropdown(event) }}>
+                  <button type="button" className={displayMode === 'auto' ? 'is-selected' : undefined} onClick={(event) => { setDisplayMode('auto'); closeDropdown(event) }}>
                     ◌ Auto
                   </button>
-                  <button type="button" onClick={(event) => { setDisplayMode('table'); closeDropdown(event) }}>
+                  <button type="button" className={displayMode === 'table' ? 'is-selected' : undefined} onClick={(event) => { setDisplayMode('table'); closeDropdown(event) }}>
                     ▦ Table
                   </button>
-                  <button type="button" onClick={(event) => { setDisplayMode('card'); closeDropdown(event) }}>
+                  <button type="button" className={displayMode === 'card' ? 'is-selected' : undefined} onClick={(event) => { setDisplayMode('card'); closeDropdown(event) }}>
                     ▤ Card
                   </button>
                 </div>
               </details>
 
               <details className="icon-dropdown">
-                <summary className="icon-dropdown-trigger" aria-label="Horizontal auto scroll">
+                <summary className="icon-dropdown-trigger" aria-label="Horizontal auto scroll" title="Horizontal auto scroll">
                   <span>{xScrollIcon}</span>
                 </summary>
                 <div className="icon-dropdown-menu" role="menu" aria-label="Horizontal auto scroll options">
-                  <button type="button" onClick={(event) => { setAutoScrollX('off'); closeDropdown(event) }}>
+                  <button type="button" className={autoScrollX === 'off' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('off'); closeDropdown(event) }}>
                     ↔ Off
                   </button>
-                  <button type="button" onClick={(event) => { setAutoScrollX('left'); closeDropdown(event) }}>
+                  <button type="button" className={autoScrollX === 'left' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('left'); closeDropdown(event) }}>
                     ⬅ Left
                   </button>
-                  <button type="button" onClick={(event) => { setAutoScrollX('right'); closeDropdown(event) }}>
+                  <button type="button" className={autoScrollX === 'right' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('right'); closeDropdown(event) }}>
                     ➡ Right
                   </button>
                 </div>
               </details>
+
+              <button
+                type="button"
+                className="icon-dropdown-trigger theme-toggle-button"
+                onClick={toggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                {theme === 'dark' ? (
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+                  </svg>
+                )}
+              </button>
             </div>
           </div>
-        </div>
+        </header>
 
         <div className="users-table-slot">
           <VirtualGridTable<TableRow>

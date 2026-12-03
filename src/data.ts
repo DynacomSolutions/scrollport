@@ -99,6 +99,19 @@ function roundTo(value: number, decimals: number): number {
   return Math.round((value + Number.EPSILON) * scale) / scale
 }
 
+const avatarCache = new Map<string, string>()
+
+function initialsAvatar(first: string, last: string): string {
+  const initials = `${first[0] ?? ''}${last[0] ?? ''}`.toUpperCase()
+  let uri = avatarCache.get(initials)
+  if (!uri) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#1c1c1c"/><text x="16" y="20" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="12" font-weight="700">${initials}</text></svg>`
+    uri = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+    avatarCache.set(initials, uri)
+  }
+  return uri
+}
+
 export function generateData(rowCount = 10_000): UserRecord[] {
   const rows: UserRecord[] = []
 
@@ -119,7 +132,7 @@ export function generateData(rowCount = 10_000): UserRecord[] {
     rows.push({
       id: i,
       username,
-      avatarUrl: `https://i.pravatar.cc/64?u=${username}`,
+      avatarUrl: initialsAvatar(first, last),
       fullName: `${first} ${last}`,
       email: `${username}@${domain}`,
       role: pick(roles, rand),
