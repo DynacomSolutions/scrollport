@@ -1,4 +1,4 @@
-import { isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   flexRender,
   getCoreRowModel,
@@ -99,77 +99,105 @@ const INITIAL_SCROLL_DERIVED: ScrollDerivedState = {
 const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="button"]'
 const OVERLAY_INERT_ATTR = 'data-sp-overlay-inert'
 const OVERLAY_TEXT_ATTR = 'data-sp-overlay-text'
-const OVERLAY_ARIA_LABEL_ATTR = 'data-sp-overlay-aria-label'
+const OVERLAY_AUTO_ARIA_LABEL_ATTR = 'data-sp-auto-aria-label'
 
-function isClassComponent(fn: unknown): boolean {
-  return typeof fn === 'function' && Boolean(fn.prototype && 'isReactComponent' in fn.prototype)
-}
-
-function extractReactText(node: unknown, depth = 0): string {
-  if (depth > 12 || node === null || node === undefined || typeof node === 'boolean') {
-    return ''
-  }
-  if (typeof node === 'string' || typeof node === 'number') {
-    return String(node)
-  }
-  if (Array.isArray(node)) {
-    return node.map((item) => extractReactText(item, depth + 1)).join('')
-  }
-  if (isValidElement(node)) {
-    const type = node.type as unknown
-    if (typeof type === 'function' && !isClassComponent(type)) {
-      try {
-        return extractReactText((type as (props: unknown) => unknown)(node.props), depth + 1)
-      } catch {
-        return ''
+function readElementAccessibleText(el: HTMLElement): string {
+  const parts: string[] = []
+  const walk = (node: Node): boolean => {
+    if (node.nodeType === 3) {
+      const text = (node as Text).data
+      if (text.length > 0) {
+        parts.push(text)
+        return true
       }
+      return false
     }
-    if (typeof type === 'object' && type !== null) {
-      const exotic = type as { type?: unknown; render?: unknown }
-      if (typeof exotic.type === 'function' && !isClassComponent(exotic.type)) {
-        try {
-          return extractReactText((exotic.type as (props: unknown) => unknown)(node.props), depth + 1)
-        } catch {
-          return ''
+    if (node.nodeType === 1) {
+      const childEl = node as HTMLElement
+      if (childEl.getAttribute('aria-hidden') === 'true') {
+        return false
+      }
+      let foundText = false
+      for (let c = childEl.firstChild; c; c = c.nextSibling) {
+        if (walk(c)) {
+          foundText = true
         }
       }
-      if (typeof exotic.render === 'function') {
-        try {
-          return extractReactText((exotic.render as (props: unknown, ref: null) => unknown)(node.props, null), depth + 1)
-        } catch {
-          return ''
+      if (!foundText) {
+        const ariaLabel = childEl.getAttribute('aria-label')
+        if (ariaLabel && ariaLabel.trim().length > 0) {
+          parts.push(ariaLabel)
+          return true
         }
       }
+      return foundText
     }
-    const props = node.props as { children?: unknown; 'aria-hidden'?: unknown; 'aria-label'?: unknown } | null
-    if (props?.['aria-hidden'] === true || props?.['aria-hidden'] === 'true') {
-      return ''
-    }
-    const childText = extractReactText(props?.children, depth + 1)
-    if (childText) {
-      return childText
-    }
-    if (typeof props?.['aria-label'] === 'string') {
-      return props['aria-label']
-    }
+    return false
   }
-  return ''
+  walk(el)
+  return parts.join('').replace(/\s+/g, ' ').trim()
 }
 
-function resolveHeaderLabel<TData extends object>(
-  column: Column<TData, unknown>,
-  header?: Header<TData, unknown>,
-): string {
+function resolveStaticHeaderLabel<TData extends object>(column: Column<TData, unknown>): string | null {
   const defHeader = column.columnDef.header
+  if (defHeader === undefined || defHeader === null) {
+    return column.id
+  }
   if (typeof defHeader === 'string') {
     return defHeader || column.id
   }
   if (typeof defHeader === 'number') {
     return String(defHeader)
   }
-  const rendered = header ? flexRender(defHeader, header.getContext()) : typeof defHeader === 'function' ? null : defHeader
-  const text = extractReactText(rendered).replace(/\s+/g, ' ').trim()
-  return text || column.id
+  return null
+}
+
+type CardHeaderLabelProbeProps<TData extends object> = {
+  columnId: string
+  header: Header<TData, unknown>
+  onLabel: (columnId: string, label: string | null) => void
+}
+
+function CardHeaderLabelProbe<TData extends object>({ columnId, header, onLabel }: CardHeaderLabelProbeProps<TData>) {
+  const probeRef = useRef<HTMLSpanElement>(null)
+  const rendered = flexRender(header.column.columnDef.header, header.getContext())
+
+  useLayoutEffect(() => {
+    const el = probeRef.current
+    if (!el) {
+      return
+    }
+    const sync = () => {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+    sync()
+    if (typeof MutationObserver !== 'function') {
+      return () => {
+        onLabel(columnId, null)
+      }
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'aria-hidden'],
+    })
+    return () => {
+      observer.disconnect()
+      onLabel(columnId, null)
+    }
+  }, [columnId, onLabel])
+
+  useLayoutEffect(() => {
+    const el = probeRef.current
+    if (el) {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+  })
+
+  return <span ref={probeRef}>{rendered}</span>
 }
 const overlayTextToMirror = new WeakMap<Text, HTMLSpanElement>()
 const overlayMirrorToText = new WeakMap<HTMLSpanElement, Text>()
@@ -284,7 +312,42 @@ export function VirtualGridTable<TData extends object>({
   const tableContainerRef = useRef<HTMLDivElement>(null)
   const tableInnerRef = useRef<HTMLDivElement>(null)
   const stickyOverlayRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const [probedHeaderLabels, setProbedHeaderLabels] = useState<Record<string, string>>({})
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia(`(max-width: ${mobileBreakpoint}px)`).matches)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const handleProbedHeaderLabel = useCallback((columnId: string, label: string | null) => {
+    if (!mountedRef.current) {
+      return
+    }
+    setProbedHeaderLabels((prev) => {
+      if (label === null) {
+        if (!(columnId in prev)) {
+          return prev
+        }
+        const next = { ...prev }
+        delete next[columnId]
+        return next
+      }
+      if (prev[columnId] === label) {
+        return prev
+      }
+      return { ...prev, [columnId]: label }
+    })
+  }, [])
+
+  const setInertRef = useCallback((el: HTMLDivElement | null) => {
+    if (el) {
+      el.setAttribute('inert', '')
+    }
+  }, [])
   const effectiveSorting = controlledSorting ?? sorting
   const effectiveExpanded = useMemo<ExpandedState>(() => {
     if (!autoExpandedRowIds || autoExpandedRowIds.length === 0) {
@@ -621,9 +684,11 @@ export function VirtualGridTable<TData extends object>({
     }
 
     const restoreAriaLabels = (root: HTMLElement) => {
-      for (const el of root.querySelectorAll<HTMLElement>(`[${OVERLAY_ARIA_LABEL_ATTR}]`)) {
-        el.removeAttribute('aria-label')
-        el.removeAttribute(OVERLAY_ARIA_LABEL_ATTR)
+      for (const el of root.querySelectorAll<HTMLElement>(`[${OVERLAY_AUTO_ARIA_LABEL_ATTR}]`)) {
+        if (el.getAttribute('aria-label') === el.getAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)) {
+          el.removeAttribute('aria-label')
+        }
+        el.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
       }
     }
 
@@ -722,15 +787,29 @@ export function VirtualGridTable<TData extends object>({
       }
 
       if (container.matches(INTERACTIVE_SELECTOR)) {
-        const hasAuthorLabel = container.hasAttribute('aria-label') && !container.hasAttribute(OVERLAY_ARIA_LABEL_ATTR)
-        if (!hasAuthorLabel) {
+        const hasAria = container.hasAttribute('aria-label')
+        const hasAuto = container.hasAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+        const currentAria = hasAria ? container.getAttribute('aria-label') : null
+        const autoAria = hasAuto ? container.getAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR) : null
+        const hasAuthorLabel = hasAria && (!hasAuto || currentAria !== autoAria)
+        if (hasAuthorLabel) {
+          if (hasAuto) {
+            container.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+          }
+        } else {
           const text = readVisibleLabel(container)
           if (text) {
-            container.setAttribute('aria-label', text)
-            container.setAttribute(OVERLAY_ARIA_LABEL_ATTR, '')
-          } else if (container.hasAttribute(OVERLAY_ARIA_LABEL_ATTR)) {
-            container.removeAttribute('aria-label')
-            container.removeAttribute(OVERLAY_ARIA_LABEL_ATTR)
+            if (currentAria !== text) {
+              container.setAttribute('aria-label', text)
+            }
+            if (autoAria !== text) {
+              container.setAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR, text)
+            }
+          } else if (hasAuto) {
+            if (hasAria && currentAria === autoAria) {
+              container.removeAttribute('aria-label')
+            }
+            container.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
           }
         }
       }
@@ -766,7 +845,13 @@ export function VirtualGridTable<TData extends object>({
         isSyncing = false
       }
     })
-    observer.observe(overlayEl, { subtree: true, childList: true, characterData: true })
+    observer.observe(overlayEl, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label'],
+    })
     return () => {
       observer.disconnect()
     }
@@ -906,9 +991,28 @@ export function VirtualGridTable<TData extends object>({
   }
 
   const leafHeaderByColumnId = new Map(table.getLeafHeaders().map((header) => [header.column.id, header]))
-  const headerLabelByColumnId = new Map(
-    visibleColumns.map((column) => [column.id, resolveHeaderLabel(column, leafHeaderByColumnId.get(column.id))]),
-  )
+  const probeHeaders: Header<TData, unknown>[] = []
+  const headerLabelByColumnId = new Map<string, string>()
+  for (const column of visibleColumns) {
+    const staticLabel = resolveStaticHeaderLabel(column)
+    if (staticLabel !== null) {
+      headerLabelByColumnId.set(column.id, staticLabel)
+    } else {
+      const header = leafHeaderByColumnId.get(column.id)
+      if (header) {
+        probeHeaders.push(header)
+      }
+      headerLabelByColumnId.set(column.id, probedHeaderLabels[column.id] || column.id)
+    }
+  }
+  const headerProbeContainer =
+    probeHeaders.length > 0 ? (
+      <div ref={setInertRef} className="header-label-probe" style={{ display: 'none' }} aria-hidden="true">
+        {probeHeaders.map((header) => (
+          <CardHeaderLabelProbe key={header.column.id} columnId={header.column.id} header={header} onLabel={handleProbedHeaderLabel} />
+        ))}
+      </div>
+    ) : null
 
   if (isCardMode) {
     const hasActualValue = (row: Row<TData>, columnId: string, hasAccessor: boolean): boolean => {
@@ -997,6 +1101,7 @@ export function VirtualGridTable<TData extends object>({
 
     return (
       <div className="card-wrap" ref={tableContainerRef}>
+        {headerProbeContainer}
         <div
           className={`card-groups-virtual${findEnabled ? ' is-native-find' : ''}`}
           ref={tableInnerRef}
@@ -1027,6 +1132,7 @@ export function VirtualGridTable<TData extends object>({
 
   return (
     <div className="table-wrap" ref={tableContainerRef}>
+      {headerProbeContainer}
       <div
         className={`table-inner${findEnabled ? ' is-native-find' : ''}`}
         ref={tableInnerRef}
@@ -1067,7 +1173,7 @@ export function VirtualGridTable<TData extends object>({
               const showPreviewSort = !sorted && isSortHovered
               const showShiftHint = showPreviewSort && hasOtherSort
 
-              const headerLabel = headerLabelByColumnId.get(column.id) ?? resolveHeaderLabel(column, header)
+              const headerLabel = headerLabelByColumnId.get(column.id) ?? column.id
 
               return (
                 <div

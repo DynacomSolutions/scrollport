@@ -688,6 +688,99 @@ describe('VirtualGridTable with native find', () => {
         expect(value).not.toContain('function')
       }
     })
+
+    it('renders stateful function headers in an isolated probe so swapping to a string header on the same mounted grid never throws hook errors', () => {
+      function StatefulNameHeader() {
+        const [label] = useState('Full name')
+        return <span>{label}</span>
+      }
+
+      function UpdatedNameHeader() {
+        const [label] = useState('Updated full name')
+        return <span>{label}</span>
+      }
+
+      const makeCols = (header: ColumnDef<Person>['header']): ColumnDef<Person>[] => [
+        {
+          accessorKey: 'name',
+          header,
+          size: 200,
+          meta: { findText: (row) => row.original.name } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.name} />,
+        },
+        {
+          accessorKey: 'city',
+          header: 'City',
+          size: 160,
+          meta: { findText: (row) => row.original.city } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.city} />,
+        },
+      ]
+
+      const dataset = people(3)
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<Person>
+          tableId="card-hook-header-swap"
+          data={dataset}
+          columns={makeCols(StatefulNameHeader)}
+          displayMode="card"
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const firstCard = () => el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(firstCard().querySelector<HTMLElement>('.card-field')!.getAttribute('aria-label')).toBe('Full name')
+      expect(firstCard().querySelector<HTMLElement>('.card-field-label')!.getAttribute('data-label')).toBe('Full name')
+
+      const probe = el.querySelector<HTMLElement>('.header-label-probe')!
+      expect(probe).not.toBeNull()
+      expect(probe.style.display).toBe('none')
+      expect(probe.getAttribute('aria-hidden')).toBe('true')
+      expect(probe.hasAttribute('inert')).toBe(true)
+      expect(find!.audit('Full name')).toMatchObject({ expected: 0, total: 0, other: [] })
+
+      // Swap from stateful function header to plain string header on the same mounted grid.
+      expect(() => {
+        act(() => {
+          root!.render(
+            <VirtualGridTable<Person>
+              tableId="card-hook-header-swap"
+              data={dataset}
+              columns={makeCols('Full name')}
+              displayMode="card"
+              nativeFind
+              onFind={(f) => (find = f)}
+            />,
+          )
+        })
+      }).not.toThrow()
+
+      expect(firstCard().querySelector<HTMLElement>('.card-field')!.getAttribute('aria-label')).toBe('Full name')
+      expect(firstCard().querySelector<HTMLElement>('.card-field-label')!.getAttribute('data-label')).toBe('Full name')
+      expect(el.querySelector('.header-label-probe')).toBeNull()
+
+      // Swap back from string header to another stateful function header on the same mounted grid.
+      expect(() => {
+        act(() => {
+          root!.render(
+            <VirtualGridTable<Person>
+              tableId="card-hook-header-swap"
+              data={dataset}
+              columns={makeCols(UpdatedNameHeader)}
+              displayMode="card"
+              nativeFind
+              onFind={(f) => (find = f)}
+            />,
+          )
+        })
+      }).not.toThrow()
+
+      expect(firstCard().querySelector<HTMLElement>('.card-field')!.getAttribute('aria-label')).toBe('Updated full name')
+      expect(firstCard().querySelector<HTMLElement>('.card-field-label')!.getAttribute('data-label')).toBe('Updated full name')
+      expect(find!.audit('Updated full name')).toMatchObject({ expected: 0, total: 0, other: [] })
+    })
   })
 
   describe('H3: sticky group label searchability and interactivity', () => {
@@ -1032,6 +1125,114 @@ describe('VirtualGridTable with native find', () => {
         total: 0,
         other: [],
       })
+    })
+
+    it('preserves an explicit aria-label set by React on a sticky plain-text button after click', async () => {
+      function ExplicitLabelStickyButton({ department }: { department: string }) {
+        const [open, setOpen] = useState(false)
+        return (
+          <button
+            type="button"
+            className="explicit-label-sticky-btn"
+            aria-label={open ? 'Collapse department' : undefined}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? `${department} (open)` : department}
+          </button>
+        )
+      }
+
+      const explicitCols: ColumnDef<GroupNode>[] = [
+        {
+          accessorKey: 'department',
+          header: 'Department',
+          size: 260,
+          meta: {
+            fixed: true,
+            sticky: true,
+            findText: (row: Row<GroupNode>) =>
+              row.original.rowType === 'department' ? row.original.department : 'Member row',
+          } as ColumnMeta<GroupNode>,
+          cell: ({ row }) =>
+            row.original.rowType === 'department' ? (
+              <ExplicitLabelStickyButton department={row.original.department} />
+            ) : (
+              <IndexedText text="Member row" />
+            ),
+        },
+        {
+          accessorKey: 'username',
+          header: 'User',
+          size: 200,
+          meta: { findText: (row: Row<GroupNode>) => (row.original.rowType === 'department' ? '' : `user-${row.original.id}`) } as ColumnMeta<GroupNode>,
+          cell: ({ row }) => (row.original.rowType === 'department' ? null : <IndexedText text={`user-${row.original.id}`} />),
+        },
+      ]
+
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 140 },
+        { name: 'Sales', count: 20 },
+      ])
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="sticky-explicit-aria-label"
+          data={grouped}
+          columns={explicitCols}
+          displayMode="table"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      act(() => {
+        wrap.scrollTop = 1
+        wrap.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+
+      const overlay = el.querySelector<HTMLElement>('.department-sticky-overlay')!
+      expect(overlay).not.toBeNull()
+      const btn = overlay.querySelector<HTMLButtonElement>('.explicit-label-sticky-btn')!
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(btn.getAttribute('data-sp-auto-aria-label')).toBe('Engineering')
+
+      // Click sets explicit aria-label="Collapse department" and text "Engineering (open)".
+      act(() => {
+        btn.click()
+      })
+      await settle()
+
+      expect(btn.getAttribute('aria-label')).toBe('Collapse department')
+      expect(btn.hasAttribute('data-sp-auto-aria-label')).toBe(false)
+      const mirror = btn.querySelector<HTMLSpanElement>('[data-sp-overlay-text]')!
+      expect(mirror).not.toBeNull()
+      expect(mirror.hasAttribute('inert')).toBe(true)
+      expect(mirror.textContent).toBe('Engineering (open)')
+      expect(find!.audit('Engineering')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        total: 1,
+        realMatches: 1,
+        missing: [],
+        duplicates: [],
+        other: [],
+      })
+
+      // Clicking again removes the explicit aria-label prop, so the automatic label resumes.
+      act(() => {
+        btn.click()
+      })
+      await settle()
+
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(btn.getAttribute('data-sp-auto-aria-label')).toBe('Engineering')
     })
   })
 
