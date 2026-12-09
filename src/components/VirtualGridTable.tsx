@@ -80,6 +80,9 @@ type ScrollDerivedState = {
 
 type CachedRowCells = {
   id: string
+  index: number
+  parentId: string | undefined
+  subRowCount: number
   state: number
   cells: readonly string[]
 }
@@ -92,6 +95,11 @@ const INITIAL_SCROLL_DERIVED: ScrollDerivedState = {
 }
 
 const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="button"]'
+const OVERLAY_INERT_ATTR = 'data-sp-overlay-inert'
+const OVERLAY_TEXT_ATTR = 'data-sp-overlay-text'
+const OVERLAY_ARIA_LABEL_ATTR = 'data-sp-overlay-aria-label'
+const overlayTextToMirror = new WeakMap<Text, HTMLSpanElement>()
+const overlayMirrorToText = new WeakMap<HTMLSpanElement, Text>()
 
 function findLastSubheaderAtOrAbove(
   subheaders: readonly { index: number }[],
@@ -457,22 +465,30 @@ export function VirtualGridTable<TData extends object>({
   }, [stickyIndices, virtualColumns])
 
   // Native find. The index holds the text of every expanded row of the row model, in the order that the table shows it.
-  // Cell texts are cached per underlying row record and expansion/depth state, so sorts and unrelated toggles reuse them.
+  // Cell texts are cached per underlying row record and TanStack row identity/index/tree state, so sorts reuse them while filters invalidate changed indices.
   const findCellCache = useMemo(() => new WeakMap<TData, CachedRowCells>(), [columns, visibleColumns])
   const getRowCells = useCallback(
     (index: number): readonly string[] => {
       const row = rows[index]
       const original = row.original
       const state = (row.depth << 2) | (row.getCanExpand() ? (row.getIsExpanded() ? 1 : 2) : 0)
+      const subRowCount = row.subRows.length
       const cached = findCellCache.get(original)
-      if (cached && cached.id === row.id && cached.state === state) {
+      if (
+        cached &&
+        cached.id === row.id &&
+        cached.index === row.index &&
+        cached.parentId === row.parentId &&
+        cached.subRowCount === subRowCount &&
+        cached.state === state
+      ) {
         return cached.cells
       }
       const cells = visibleColumns.map((column) => {
         const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
         return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
       })
-      findCellCache.set(original, { id: row.id, state, cells })
+      findCellCache.set(original, { id: row.id, index: row.index, parentId: row.parentId, subRowCount, state, cells })
       return cells
     },
     [rows, visibleColumns, findCellCache],
@@ -516,41 +532,144 @@ export function VirtualGridTable<TData extends object>({
       return
     }
     const tds = overlayEl.querySelectorAll<HTMLElement>('.td')
+
+    const restoreMirrors = (root: HTMLElement) => {
+      for (const mirror of root.querySelectorAll<HTMLSpanElement>(`[${OVERLAY_TEXT_ATTR}]`)) {
+        const src = overlayMirrorToText.get(mirror)
+        if (src && src.parentNode === mirror.parentNode && src.data.length === 0) {
+          src.data = mirror.textContent ?? ''
+        }
+        if (src) {
+          overlayTextToMirror.delete(src)
+        }
+        overlayMirrorToText.delete(mirror)
+        mirror.remove()
+      }
+    }
+
+    const restoreAriaLabels = (root: HTMLElement) => {
+      for (const el of root.querySelectorAll<HTMLElement>(`[${OVERLAY_ARIA_LABEL_ATTR}]`)) {
+        el.removeAttribute('aria-label')
+        el.removeAttribute(OVERLAY_ARIA_LABEL_ATTR)
+      }
+    }
+
     if (!findEnabled) {
       for (const td of tds) {
+        restoreMirrors(td)
+        restoreAriaLabels(td)
         td.removeAttribute('inert')
-        for (const el of td.querySelectorAll<HTMLElement>('[data-sp-overlay-inert]')) {
+        for (const el of td.querySelectorAll<HTMLElement>(`[${OVERLAY_INERT_ATTR}]`)) {
           el.removeAttribute('inert')
-          el.removeAttribute('data-sp-overlay-inert')
+          el.removeAttribute(OVERLAY_INERT_ATTR)
         }
       }
       return
     }
-    for (const td of tds) {
-      const interactives = td.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)
-      if (interactives.length === 0) {
-        td.setAttribute('inert', '')
-        continue
-      }
-      td.removeAttribute('inert')
-      for (const control of interactives) {
-        control.removeAttribute('inert')
-        if (!control.getAttribute('aria-label')) {
-          const text = control.textContent?.replace(/\s+/g, ' ').trim()
-          if (text) {
-            control.setAttribute('aria-label', text)
+
+    const readVisibleLabel = (el: HTMLElement): string => {
+      const parts: string[] = []
+      const walk = (node: Node) => {
+        if (node.nodeType === 3) {
+          const t = node as Text
+          if (t.data.length > 0) {
+            parts.push(t.data)
+          }
+          return
+        }
+        if (node.nodeType === 1) {
+          const childEl = node as HTMLElement
+          if (childEl.getAttribute('aria-hidden') === 'true') {
+            return
+          }
+          for (let c = childEl.firstChild; c; c = c.nextSibling) {
+            walk(c)
           }
         }
-        for (const child of Array.from(control.children)) {
+      }
+      walk(el)
+      return parts.join('').replace(/\s+/g, ' ').trim()
+    }
+
+    const suppressNonInteractiveText = (container: HTMLElement) => {
+      container.removeAttribute('inert')
+      container.removeAttribute(OVERLAY_INERT_ATTR)
+
+      // Prune orphaned mirror spans whose original React text node was removed.
+      for (const child of Array.from(container.children)) {
+        if (child.hasAttribute(OVERLAY_TEXT_ATTR)) {
+          const mirror = child as HTMLSpanElement
+          const src = overlayMirrorToText.get(mirror)
+          if (!src || src.parentNode !== container) {
+            if (src) {
+              overlayTextToMirror.delete(src)
+            }
+            overlayMirrorToText.delete(mirror)
+            mirror.remove()
+          }
+        }
+      }
+
+      for (const child of Array.from(container.childNodes)) {
+        if (child.nodeType === 3) {
+          const textNode = child as Text
+          const existingMirror = overlayTextToMirror.get(textNode)
+          if (textNode.data.trim().length > 0) {
+            if (existingMirror && existingMirror.parentNode === container) {
+              existingMirror.textContent = textNode.data
+            } else {
+              const mirror = container.ownerDocument.createElement('span')
+              mirror.setAttribute('inert', '')
+              mirror.setAttribute(OVERLAY_TEXT_ATTR, '')
+              mirror.style.pointerEvents = 'none'
+              mirror.textContent = textNode.data
+              textNode.after(mirror)
+              overlayTextToMirror.set(textNode, mirror)
+              overlayMirrorToText.set(mirror, textNode)
+            }
+            textNode.data = ''
+          } else if (existingMirror && existingMirror.parentNode === container && textNode.data.length > 0) {
+            overlayTextToMirror.delete(textNode)
+            overlayMirrorToText.delete(existingMirror)
+            existingMirror.remove()
+          }
+        } else if (child.nodeType === 1) {
           const childEl = child as HTMLElement
-          if (!childEl.matches(INTERACTIVE_SELECTOR) && !childEl.querySelector(INTERACTIVE_SELECTOR)) {
+          if (childEl.hasAttribute(OVERLAY_TEXT_ATTR)) {
+            continue
+          }
+          if (childEl.matches(INTERACTIVE_SELECTOR) || childEl.querySelector(INTERACTIVE_SELECTOR)) {
+            suppressNonInteractiveText(childEl)
+          } else {
+            restoreMirrors(childEl)
             childEl.setAttribute('inert', '')
-            childEl.setAttribute('data-sp-overlay-inert', '')
+            childEl.setAttribute(OVERLAY_INERT_ATTR, '')
+          }
+        }
+      }
+
+      if (container.matches(INTERACTIVE_SELECTOR)) {
+        const hasAuthorLabel = container.hasAttribute('aria-label') && !container.hasAttribute(OVERLAY_ARIA_LABEL_ATTR)
+        if (!hasAuthorLabel) {
+          const text = readVisibleLabel(container)
+          if (text) {
+            container.setAttribute('aria-label', text)
+            container.setAttribute(OVERLAY_ARIA_LABEL_ATTR, '')
           }
         }
       }
     }
-  }, [findEnabled, hasActiveStickySubheader, activeStickySubheaderId, activeStickySubheaderExpanded, renderKey, visibleColumns])
+
+    for (const td of tds) {
+      if (!td.querySelector(INTERACTIVE_SELECTOR)) {
+        restoreMirrors(td)
+        restoreAriaLabels(td)
+        td.setAttribute('inert', '')
+        continue
+      }
+      suppressNonInteractiveText(td)
+    }
+  }, [findEnabled, hasActiveStickySubheader, activeStickySubheaderId, activeStickySubheaderExpanded, renderKey, visibleColumns, rows])
 
   const topSpacer = !findEnabled && isTableMode && virtualRows.length > 0 ? virtualRows[0].start : 0
   const bottomSpacer =
@@ -686,7 +805,10 @@ export function VirtualGridTable<TData extends object>({
   }
 
   if (isCardMode) {
-    const hasActualValue = (row: Row<TData>, columnId: string): boolean => {
+    const hasActualValue = (row: Row<TData>, columnId: string, hasAccessor: boolean): boolean => {
+      if (!hasAccessor) {
+        return true
+      }
       const original = row.original as Record<string, unknown>
       if (!(columnId in original)) {
         return true
@@ -727,21 +849,39 @@ export function VirtualGridTable<TData extends object>({
               if (!cell) {
                 return null
               }
-              const populated = rowCells ? rowCells[colIndex]?.trim().length > 0 : hasActualValue(row, column.id)
+              const populated =
+                hasActualValue(row, column.id, Boolean(column.accessorFn)) ||
+                (rowCells !== null && rowCells[colIndex]?.trim().length > 0)
               if (!populated) {
                 return null
               }
+              const renderedCell = flexRender(cell.column.columnDef.cell, cell.getContext())
+              if (renderedCell === null || renderedCell === undefined || renderedCell === false) {
+                return null
+              }
               const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+              const fieldLabel =
+                typeof column.columnDef.header === 'string'
+                  ? column.columnDef.header
+                  : String(column.columnDef.header ?? column.id)
+              const labelId = `${tableId}-card-${row.id}-${colIndex}-label`
 
               return (
                 <div
                   key={`${rowIsSubheader ? 'group' : 'sub'}-card-field-${cell.id}`}
                   className={`card-field${meta.numeric ? ' card-field-numeric' : ''}`}
+                  role="group"
+                  aria-label={findEnabled ? fieldLabel : undefined}
+                  aria-labelledby={findEnabled ? undefined : labelId}
                 >
-                  <span className="card-field-label" {...(findEnabled ? { inert: '' as unknown as boolean } : null)}>
-                    {String(column.columnDef.header)}
-                  </span>
-                  <span className="card-field-value">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
+                  {findEnabled ? (
+                    <span className="card-field-label" data-label={fieldLabel} aria-hidden="true" />
+                  ) : (
+                    <span id={labelId} className="card-field-label">
+                      {fieldLabel}
+                    </span>
+                  )}
+                  <span className="card-field-value">{renderedCell}</span>
                 </div>
               )
             })}

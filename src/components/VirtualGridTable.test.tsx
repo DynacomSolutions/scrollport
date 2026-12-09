@@ -574,6 +574,69 @@ describe('VirtualGridTable with native find', () => {
       const afterAudit = find!.audit('member360@sales.example.com')
       expect(afterAudit).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
     })
+
+    it('preserves icon-only action buttons and accessible field names in card mode when nativeFind is enabled', () => {
+      const onEdit = vi.fn()
+      const cardCols: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: 'Name',
+          size: 200,
+          meta: { findText: (row) => row.original.name } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.name} />,
+        },
+        {
+          id: 'actions',
+          header: 'Actions',
+          size: 100,
+          meta: { findText: () => '' } as ColumnMeta<Person>,
+          cell: ({ row }) => (
+            <button type="button" className="icon-edit-btn" aria-label={`Edit ${row.original.name}`} onClick={() => onEdit(row.original.id)}>
+              <svg aria-hidden="true" width="16" height="16" />
+            </button>
+          ),
+        },
+      ]
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<Person>
+          tableId="card-actions"
+          data={people(4)}
+          columns={cardCols}
+          displayMode="card"
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const firstCard = el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(firstCard).not.toBeNull()
+
+      // Icon-only Actions button must remain rendered and operable even though its indexed search text is empty.
+      const editBtn = firstCard.querySelector<HTMLButtonElement>('button[aria-label="Edit name0"]')
+      expect(editBtn).not.toBeNull()
+      act(() => {
+        editBtn!.click()
+      })
+      expect(onEdit).toHaveBeenCalledWith(0)
+
+      // Field labels must never use `inert`, and each card field must keep an accessible group name without duplicating searchable text.
+      const fields = Array.from(firstCard.querySelectorAll<HTMLElement>('.card-field'))
+      expect(fields).toHaveLength(2)
+      expect(fields.map((f) => f.getAttribute('role'))).toEqual(['group', 'group'])
+      expect(fields.map((f) => f.getAttribute('aria-label'))).toEqual(['Name', 'Actions'])
+      for (const label of Array.from(firstCard.querySelectorAll<HTMLElement>('.card-field-label'))) {
+        expect(label.hasAttribute('inert')).toBe(false)
+        expect(label.textContent).toBe('')
+      }
+      expect(firstCard.querySelectorAll<HTMLElement>('.card-field-label')[0].getAttribute('data-label')).toBe('Name')
+      expect(firstCard.querySelectorAll<HTMLElement>('.card-field-label')[1].getAttribute('data-label')).toBe('Actions')
+
+      // Native Find audit finds row values once and never duplicates column header labels.
+      expect(find!.audit('name0')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], other: [] })
+      expect(find!.audit('Name')).toMatchObject({ expected: 4, total: 4, duplicates: [], other: [], extra: [] })
+      expect(find!.audit('Actions')).toMatchObject({ expected: 0, total: 0, other: [], extra: [] })
+    })
   })
 
   describe('H3: sticky group label searchability and interactivity', () => {
@@ -711,6 +774,108 @@ describe('VirtualGridTable with native find', () => {
         style.remove()
       }
     })
+
+    it('keeps a plain-text sticky group toggle button searchable once at 1px scroll and clickable', async () => {
+      const plainToggleColumns: ColumnDef<GroupNode>[] = [
+        {
+          accessorKey: 'department',
+          header: 'Department',
+          size: 260,
+          meta: {
+            fixed: true,
+            sticky: true,
+            findText: (row: Row<GroupNode>) =>
+              row.original.rowType === 'department' ? `Direct control phrase ${row.original.department}` : row.original.department,
+          } as ColumnMeta<GroupNode>,
+          cell: ({ row }) =>
+            row.original.rowType === 'department' ? (
+              <button
+                type="button"
+                className="plain-group-toggle"
+                aria-expanded={row.getIsExpanded()}
+                onClick={row.getToggleExpandedHandler()}
+              >
+                {`Direct control phrase ${row.original.department}`}
+              </button>
+            ) : (
+              <IndexedText text={row.original.department} />
+            ),
+        },
+        {
+          accessorKey: 'username',
+          header: 'User',
+          size: 200,
+          meta: { findText: (row: Row<GroupNode>) => row.original.username } as ColumnMeta<GroupNode>,
+          cell: ({ row }) => (row.original.username ? <IndexedText text={row.original.username} /> : null),
+        },
+      ]
+
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 140 },
+        { name: 'Sales', count: 20 },
+      ])
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="sticky-plain-text"
+          data={grouped}
+          columns={plainToggleColumns}
+          displayMode="table"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      act(() => {
+        wrap.scrollTop = 1
+        wrap.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+
+      const overlay = el.querySelector<HTMLElement>('.department-sticky-overlay')!
+      expect(overlay).not.toBeNull()
+      const toggleBtn = overlay.querySelector<HTMLButtonElement>('.plain-group-toggle')!
+      expect(toggleBtn).not.toBeNull()
+      expect(toggleBtn.closest('[inert]')).toBeNull()
+      expect(toggleBtn.getAttribute('aria-label')).toBe('Direct control phrase Engineering')
+      const mirrorSpan = toggleBtn.querySelector<HTMLSpanElement>('[data-sp-overlay-text]')
+      expect(mirrorSpan).not.toBeNull()
+      expect(mirrorSpan!.hasAttribute('inert')).toBe(true)
+      expect(mirrorSpan!.style.pointerEvents).toBe('none')
+
+      expect(find!.audit('Direct control phrase Engineering')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        findable: 1,
+        total: 1,
+        realMatches: 1,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+
+      // Clicking the plain-text overlay button collapses Engineering without DOM reconciliation errors.
+      act(() => {
+        toggleBtn.click()
+      })
+      await settle()
+      expect(find!.rowCount).toBe(22)
+      expect(find!.audit('Direct control phrase Engineering')).toMatchObject({
+        expected: 1,
+        total: 1,
+        missing: [],
+        duplicates: [],
+        other: [],
+      })
+    })
   })
 
   describe('beforematch swaps the hit band into real rows', () => {
@@ -810,6 +975,59 @@ describe('VirtualGridTable with native find', () => {
       })
       // Sorting copies TanStack Row wrappers, but row.original stays identical so findCellCache hits 100%.
       expect(findTextCalls).toBe(200)
+    })
+
+    it('invalidates findCellCache when filtering shifts row.index for stable record objects', () => {
+      type IndexedRec = { id: string }
+      const stableRecords: IndexedRec[] = Array.from({ length: 220 }, (_, i) => ({ id: `record-${i}` }))
+      const indexedCols: ColumnDef<IndexedRec>[] = [
+        {
+          id: 'label',
+          header: 'Label',
+          size: 240,
+          meta: {
+            findText: (row: Row<IndexedRec>) => `${row.original.id} index ${row.index}`,
+          } as ColumnMeta<IndexedRec>,
+          cell: ({ row }) => <IndexedText text={`${row.original.id} index ${row.index}`} />,
+        },
+      ]
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<IndexedRec>
+          tableId="cache-filter-index"
+          data={stableRecords}
+          columns={indexedCols}
+          getRowId={(r) => r.id}
+          displayMode="table"
+          rowsPerChunk={64}
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      expect(lines(2)[1]).toEqual(['record-129 index 129'])
+      expect(find!.audit('record-129 index 129')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+
+      // Drop the first record while keeping the exact same object references for records 1..219.
+      const filtered = stableRecords.slice(1)
+      act(() => {
+        root!.render(
+          <VirtualGridTable<IndexedRec>
+            tableId="cache-filter-index"
+            data={filtered}
+            columns={indexedCols}
+            getRowId={(r) => r.id}
+            displayMode="table"
+            rowsPerChunk={64}
+            nativeFind
+            onFind={(f) => (find = f)}
+          />,
+        )
+      })
+
+      expect(lines(2)[0]).toEqual(['record-129 index 128'])
+      expect(find!.audit('record-129 index 128')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(find!.audit('record-129 index 129')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
     })
 
     it('does not build the index again for a hit, hover, resize hover, scroll, or parent render with inline onFind', async () => {
