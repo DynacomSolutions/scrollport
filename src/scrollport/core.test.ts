@@ -69,8 +69,28 @@ describe('chunksOfQuery', () => {
     expect(chunksOfQuery(lines, 'row needle', 100, 10)).toBeNull()
   })
 
-  it('returns null when the query touches too many chunks', () => {
+  it('returns null when the query touches too many chunks or sparse mode is disabled', () => {
     expect(chunksOfQuery(lines, 'row', 100, 3)).toBeNull()
+    expect(chunksOfQuery(lines, 'needle', 100, 0)).toBeNull()
+    expect(chunksOfQuery(lines, 'needle', 100, -1)).toBeNull()
+    expect(chunksOfQuery(lines, 'needle', 100, Number.NaN)).toBeNull()
+  })
+
+  it('rejects invalid geometry in chunk helpers', () => {
+    expect(() => chunkCount(10, 0)).toThrow(RangeError)
+    expect(() => chunkCount(10, -1)).toThrow(RangeError)
+    expect(() => chunkCount(10, Number.NaN)).toThrow(RangeError)
+    expect(() => chunkCount(-1, 10)).toThrow(RangeError)
+    expect(() => chunkCount(1.5, 10)).toThrow(RangeError)
+    expect(() => chunkOfRow(5, 0)).toThrow(RangeError)
+    expect(() => chunkOfRow(-1, 10)).toThrow(RangeError)
+    expect(() => rowsOfChunk(-1, 10, 5)).toThrow(RangeError)
+    expect(() => rowsOfChunk(0, 10, 0)).toThrow(RangeError)
+    expect(() => chunksOfQuery(lines, 'needle', 0, 10)).toThrow(RangeError)
+    expect(() => chunkCount(2 ** 53, 1)).toThrow(RangeError)
+    expect(() => chunkCount(10, 2 ** 53)).toThrow(RangeError)
+    expect(() => chunkOfRow(2 ** 53, 1)).toThrow(RangeError)
+    expect(() => rowsOfChunk(2 ** 53, 10, 1)).toThrow(RangeError)
   })
 })
 
@@ -114,6 +134,101 @@ describe('hitOfSelection and rangeOfHit (Firefox holds the hit in the selection)
     expect(second.toString()).toBe('foo')
     expect(second.startContainer.parentElement?.tagName).toBe('MARK')
     expect(rangeOfHit(row, 'foo', 2)).toBeNull()
+    row.remove()
+  })
+
+  it('maps exact UTF-16 source offsets when case folding changes string length (Unicode İX)', () => {
+    const row = document.createElement('div')
+    row.innerHTML = '<div><span>\u0130X</span></div><div><span>\u0130nee<mark>dle</mark></span></div><div><span>😀foo</span></div>'
+    document.body.append(row)
+
+    const hitX = rangeOfHit(row, 'x', 0)!
+    expect(hitX).not.toBeNull()
+    expect(hitX.collapsed).toBe(false)
+    expect(hitX.toString()).toBe('X')
+
+    const hitDottedI = rangeOfHit(row, '\u0130'.toLowerCase(), 0)!
+    expect(hitDottedI).not.toBeNull()
+    expect(hitDottedI.toString()).toBe('\u0130')
+
+    const hitNeedle = rangeOfHit(row, 'needle', 0)!
+    expect(hitNeedle).not.toBeNull()
+    expect(hitNeedle.toString()).toBe('needle')
+
+    const hitAfterEmoji = rangeOfHit(row, 'foo', 0)!
+    expect(hitAfterEmoji).not.toBeNull()
+    expect(hitAfterEmoji.toString()).toBe('foo')
+
+    row.remove()
+  })
+
+  it('recovers exact ranges for Greek final sigma across single and split text nodes', () => {
+    const row = document.createElement('div')
+    row.innerHTML = '<div><span>ΟΣ</span></div><div><span>Ο</span><span>Σ</span></div><div><span>\u0130ΟΣ</span></div>'
+    document.body.append(row)
+
+    const first = rangeOfHit(row, 'ΟΣ', 0)!
+    expect(first).not.toBeNull()
+    expect(first.collapsed).toBe(false)
+    expect(first.toString()).toBe('ΟΣ')
+
+    const second = rangeOfHit(row, 'ΟΣ', 1)!
+    expect(second).not.toBeNull()
+    expect(second.collapsed).toBe(false)
+    expect(second.toString()).toBe('ΟΣ')
+
+    const third = rangeOfHit(row, 'ΟΣ', 2)!
+    expect(third).not.toBeNull()
+    expect(third.collapsed).toBe(false)
+    expect(third.toString()).toBe('ΟΣ')
+
+    expect(rangeOfHit(row, 'ΟΣ', 3)).toBeNull()
+
+    // Searching the literal final sigma `Σ` on cells containing `ΟΣ` must also match exact non-collapsed ranges.
+    const sigma0 = rangeOfHit(row, 'Σ', 0)!
+    expect(sigma0).not.toBeNull()
+    expect(sigma0.collapsed).toBe(false)
+    expect(sigma0.toString()).toBe('Σ')
+
+    const sigma1 = rangeOfHit(row, 'Σ', 1)!
+    expect(sigma1).not.toBeNull()
+    expect(sigma1.collapsed).toBe(false)
+    expect(sigma1.toString()).toBe('Σ')
+
+    const sigma2 = rangeOfHit(row, 'Σ', 2)!
+    expect(sigma2).not.toBeNull()
+    expect(sigma2.collapsed).toBe(false)
+    expect(sigma2.toString()).toBe('Σ')
+
+    expect(rangeOfHit(row, 'Σ', 3)).toBeNull()
+    expect(rangeOfHit(row, 'ς', 0)?.toString()).toBe('Σ')
+    expect(rangeOfHit(row, 'σ', 1)?.toString()).toBe('Σ')
+    row.remove()
+  })
+
+  it('skips hidden descendants and does not join text across block boundaries in rangeOfHit', () => {
+    const row = document.createElement('div')
+    row.innerHTML =
+      '<div><span hidden>X</span><span style="display:none">X</span><span style="visibility:hidden">X</span><span id="vis">X</span></div>' +
+      '<div><div style="visibility:hidden"><span id="override" style="visibility:visible">Y</span></div></div>' +
+      '<div><div>foo</div><div>bar</div></div>' +
+      '<div>baz<br>quz</div>'
+    document.body.append(row)
+
+    const hitX = rangeOfHit(row, 'x', 0)!
+    expect(hitX).not.toBeNull()
+    expect(hitX.startContainer.parentElement?.id).toBe('vis')
+    expect(rangeOfHit(row, 'x', 1)).toBeNull()
+
+    const hitY = rangeOfHit(row, 'y', 0)!
+    expect(hitY).not.toBeNull()
+    expect(hitY.startContainer.parentElement?.id).toBe('override')
+
+    expect(rangeOfHit(row, 'foobar', 0)).toBeNull()
+    expect(rangeOfHit(row, 'bar', 0)?.toString()).toBe('bar')
+    expect(rangeOfHit(row, 'bazquz', 0)).toBeNull()
+    expect(rangeOfHit(row, 'quz', 0)?.toString()).toBe('quz')
+
     row.remove()
   })
 })
@@ -179,10 +294,38 @@ describe('createNativeFind', () => {
     return (find = createNativeFind({ ...base, ...source } as NativeFindOptions))
   }
 
-  it('rejects non-positive or non-integer rowsPerChunk', () => {
+  it('rejects invalid geometry options and ignores invalid band indices in setRealBands', () => {
     expect(() => make({ rowsPerChunk: 0 })).toThrow(RangeError)
     expect(() => make({ rowsPerChunk: -5 })).toThrow(RangeError)
     expect(() => make({ rowsPerChunk: 2.5 })).toThrow(RangeError)
+    expect(() => make({ rowsPerChunk: Number.NaN })).toThrow(RangeError)
+    expect(() => make({ rowCount: -1 })).toThrow(RangeError)
+    expect(() => make({ rowCount: 1.5 })).toThrow(RangeError)
+    expect(() => make({ rowHeight: 0 })).toThrow(RangeError)
+    expect(() => make({ rowHeight: -10 })).toThrow(RangeError)
+    expect(() => make({ rowHeight: Number.NaN })).toThrow(RangeError)
+    expect(() => make({ rowHeight: Number.POSITIVE_INFINITY })).toThrow(RangeError)
+    expect(() => make({ rowTop: Number.NaN })).toThrow(RangeError)
+    expect(() => make({ sparseMaxChunks: -1 })).toThrow(RangeError)
+    expect(() => make({ sparseMaxChunks: 1.5 })).toThrow(RangeError)
+
+    make({ rowCount: 20, rowsPerChunk: 10 })
+    find.setRealBands([-1, 0, 1.5, Number.NaN, 2, Number.POSITIVE_INFINITY])
+    expect([...find.realBands]).toEqual([0])
+    expect(() => find.bandHost(-1)).toThrow(RangeError)
+    expect(() => find.bandHost(2)).toThrow(RangeError)
+    expect(() => find.bandHost(0.5)).toThrow(RangeError)
+  })
+
+  it('reports exact built index textLength without phantom trailing separators', () => {
+    make({ rowCount: 2, rowsPerChunk: 10, getRowText: (i) => `r${i}` })
+    // Single chunk holds "r0\nr1" -> 5 characters.
+    expect(find.textLength).toBe(5)
+    find.destroy()
+
+    make({ rowCount: 2, rowsPerChunk: 1, getRowText: (i) => `r${i}` })
+    // Two chunks hold "r0" and "r1" -> 4 characters.
+    expect(find.textLength).toBe(4)
   })
 
   it('handles rowCount === 0 and empty or null cells cleanly', () => {
@@ -328,6 +471,18 @@ describe('createNativeFind', () => {
       fire(9)
       await frame()
       expect(orderAround(9)).toEqual(['c8', 'c9', 'h9'])
+
+      // Wrap-around behaviour: without a native direction signal from beforematch, wrapping 9 -> 0 evaluates k < lastRevealBand
+      // (backward placement) and 0 -> 9 evaluates k > lastRevealBand (forward placement), clearing chunk text synchronously in both cases.
+      fire(0)
+      expect((chunk(0)!.firstChild as Text).data).toBe('\n'.repeat(99))
+      await frame()
+      expect(orderAround(0)).toEqual(['h0', 'c0', 'c1'])
+
+      fire(9)
+      expect((chunk(9)!.firstChild as Text).data).toBe('\n'.repeat(99))
+      await frame()
+      expect(orderAround(9)).toEqual(['c8', 'c9', 'h9'])
     })
 
     it('stops safely when onReveal destroys the instance synchronously', () => {
@@ -374,12 +529,19 @@ describe('createNativeFind', () => {
       expect(chunk(7)!.getAttribute('hidden')).toBe('until-found')
     })
 
-    it('ignores a beforematch outside the chunks', () => {
+    it('ignores a beforematch outside the chunks or belonging to another Scrollport instance', () => {
       const onReveal = vi.fn()
       make({ onReveal })
       const other = document.createElement('div')
       host.append(other)
       other.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      expect(onReveal).not.toHaveBeenCalled()
+
+      // A foreign chunk nested or mounted elsewhere must never trigger this instance.
+      const foreignChunk = document.createElement('div')
+      foreignChunk.setAttribute('data-sp-chunk', '0')
+      host.append(foreignChunk)
+      foreignChunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
       expect(onReveal).not.toHaveBeenCalled()
     })
 
@@ -493,12 +655,123 @@ describe('createNativeFind', () => {
       expect(restored.getAttribute('hidden')).toBe('until-found')
       expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
     })
+
+    it('preserves ascending logical column order for interleaved omitted columns and spacer-based rows', () => {
+      const cols5 = (i: number) => [`r${i}c0`, `r${i}c1`, `r${i}c2`, `r${i}c3`, `r${i}c4`]
+      make({ rowCount: 10, rowsPerChunk: 10, getRowCells: cols5 })
+
+      // Render columns [1, 3] so omitted runs are [0], [2], and [4].
+      drawBand(0, [1, 3], cols5)
+      find.setRealBands([0], [1, 3])
+
+      const row0 = find.bandHost(0).querySelector<HTMLElement>('[data-row="0"]')!
+      const walker = document.createTreeWalker(row0, NodeFilter.SHOW_TEXT)
+      const tokens: string[] = []
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        tokens.push(...(n as Text).data.split('\t').filter(Boolean))
+      }
+      expect(tokens).toEqual(['r0c0', 'r0c1', 'r0c2', 'r0c3', 'r0c4'])
+      expect(row0.querySelectorAll('[data-sp-row="0"]')).toHaveLength(3)
+
+      // Also verify rows with aria-hidden edge/gap spacers and .td cells (VirtualGridTable shape).
+      const h = find.bandHost(0)
+      h.replaceChildren()
+      for (let i = 0; i < 10; i++) {
+        const r = document.createElement('div')
+        r.setAttribute('data-row', String(i))
+        r.innerHTML =
+          `<div aria-hidden="true"></div><div class="td">r${i}c1</div>` +
+          `<div aria-hidden="true"></div><div class="td">r${i}c3</div><div aria-hidden="true"></div>`
+        h.append(r)
+      }
+      find.setRealBands([0], [1, 3])
+      const spacedRow = h.querySelector<HTMLElement>('[data-row="2"]')!
+      const spacedWalker = document.createTreeWalker(spacedRow, NodeFilter.SHOW_TEXT)
+      const spacedTokens: string[] = []
+      for (let n = spacedWalker.nextNode(); n; n = spacedWalker.nextNode()) {
+        spacedTokens.push(...(n as Text).data.split('\t').filter(Boolean))
+      }
+      expect(spacedTokens).toEqual(['r2c0', 'r2c1', 'r2c2', 'r2c3', 'r2c4'])
+
+      for (const q of ['r0c0', 'r0c1', 'r0c2', 'r0c3', 'r0c4', 'r2c2']) {
+        const a = find.audit(q)
+        expect([a.missing, a.duplicates, a.extra, a.corrupt], q).toEqual([[], [], [], []])
+        expect(a.total, q).toBe(1)
+      }
+    })
+
+    it('recovers the exact Firefox range when hitting a middle omitted-column run after an earlier rendered match', () => {
+      const cols5 = (i: number) => [`hit a${i}`, `hit b${i}`, `hit c${i}`, `hit d${i}`, `hit e${i}`]
+      make({
+        rowCount: 10,
+        rowsPerChunk: 10,
+        getRowCells: cols5,
+        onReveal: (band) => {
+          drawBand(band, null, cols5)
+          find.setRealBands([0], [1, 3], [band])
+        },
+      })
+      drawBand(0, [1, 3], cols5)
+      find.setRealBands([0], [1, 3])
+
+      // Select "hit" in the middle omitted run (column 2) of row 4.
+      const middleRun = host.querySelector<HTMLElement>('[data-sp-row="4"][data-sp-col="2"]')!
+      expect(middleRun).not.toBeNull()
+      const node = middleRun.firstChild as Text
+      document.getSelection()!.setBaseAndExtent(node, 0, node, 3)
+      middleRun.removeAttribute('hidden')
+      middleRun.dispatchEvent(new Event('beforematch', { bubbles: true }))
+
+      const sel = document.getSelection()!
+      expect(sel.toString()).toBe('hit')
+      const matchedCell = sel.anchorNode!.parentElement!
+      const rowEl = matchedCell.closest('[data-row="4"]')!
+      expect(Array.from(rowEl.children).indexOf(matchedCell)).toBe(2)
+    })
+
+    it('reattaches per-row hidden runs when a real row element is replaced and setRealBands is called with the same bands', () => {
+      make({ rowCount: 10, rowsPerChunk: 10, getRowCells: rowCells })
+      drawBand(0, [0, 2], rowCells)
+      find.setRealBands([0], [0, 2])
+      expect(find.audit('d3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+
+      // Replace row 3 with a fresh equivalent DOM element, which removes the attached hidden runs.
+      const h = find.bandHost(0)
+      const oldRow = h.querySelector<HTMLElement>('[data-row="3"]')!
+      const freshRow = document.createElement('div')
+      freshRow.setAttribute('data-row', '3')
+      for (const idx of [0, 2]) {
+        const c = document.createElement('span')
+        c.textContent = rowCells(3)[idx]
+        freshRow.append(c)
+      }
+      oldRow.replaceWith(freshRow)
+      expect(find.audit('d3').missing).toEqual([3])
+
+      // Calling setRealBands with the exact same bands and cells must detect the replaced row and reattach its runs.
+      find.setRealBands([0], [0, 2])
+      expect(freshRow.querySelectorAll('[data-sp-row="3"]')).toHaveLength(2)
+      expect(find.audit('d3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(find.audit('b3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+    })
   })
 
-  describe('sparse mode', () => {
-    it('switches when the browser gives a query that touches few chunks, and reports the row', () => {
+  describe('sparse mode and selection scoping', () => {
+    it('keeps all chunks attached by default so a new query in an open find bar can still match any band', () => {
       const onActiveRow = vi.fn()
       make({ onActiveRow })
+      select(4, 'needle')
+      expect(find.mode).toBe('full')
+      expect(find.query).toBe('needle')
+      expect(onActiveRow).toHaveBeenCalledWith(450)
+      expect(find.attachedChunks).toBe(10)
+      expect(chunk(1)).not.toBeNull()
+      expect(chunk(4)).not.toBeNull()
+    })
+
+    it('switches to sparse mode only when sparseMaxChunks is explicitly positive', () => {
+      const onActiveRow = vi.fn()
+      make({ onActiveRow, sparseMaxChunks: 1000 })
       select(4, 'needle')
       expect(find.mode).toBe('sparse')
       expect(find.query).toBe('needle')
@@ -508,8 +781,74 @@ describe('createNativeFind', () => {
       expect(chunk(4)).not.toBeNull()
     })
 
+    it('isolates selectionchange strictly to the owning host across unrelated text and a second grid', () => {
+      const onActiveRow1 = vi.fn()
+      const onActiveRow2 = vi.fn()
+      const find1 = make({ onActiveRow: onActiveRow1, sparseMaxChunks: 1000 })
+
+      const host2 = document.createElement('div')
+      document.body.append(host2)
+      const find2 = createNativeFind({
+        host: host2,
+        rowCount: ROWS,
+        rowHeight: RH,
+        rowsPerChunk: PER,
+        getRowText: text,
+        onActiveRow: onActiveRow2,
+        sparseMaxChunks: 1000,
+      })
+
+      const outside = document.createElement('p')
+      outside.textContent = 'needle outside'
+      document.body.append(outside)
+
+      try {
+        // Selecting text in an unrelated paragraph outside both hosts affects neither grid.
+        const outNode = outside.firstChild as Text
+        document.getSelection()!.setBaseAndExtent(outNode, 0, outNode, 6)
+        document.dispatchEvent(new Event('selectionchange'))
+        expect(find1.mode).toBe('full')
+        expect(find1.query).toBe('')
+        expect(find1.attachedChunks).toBe(10)
+        expect(onActiveRow1).not.toHaveBeenCalled()
+        expect(find2.mode).toBe('full')
+        expect(find2.query).toBe('')
+        expect(onActiveRow2).not.toHaveBeenCalled()
+
+        // Selecting text in grid 2 affects only grid 2, never grid 1.
+        const grid2Chunk4 = host2.querySelector<HTMLElement>('[data-sp-chunk="4"]')!.firstChild as Text
+        const at = grid2Chunk4.data.indexOf('needle')
+        document.getSelection()!.setBaseAndExtent(grid2Chunk4, at, grid2Chunk4, at + 6)
+        document.dispatchEvent(new Event('selectionchange'))
+        expect(find2.mode).toBe('sparse')
+        expect(find2.query).toBe('needle')
+        expect(onActiveRow2).toHaveBeenCalledWith(450)
+        expect(find1.mode).toBe('full')
+        expect(find1.query).toBe('')
+        expect(find1.attachedChunks).toBe(10)
+        expect(onActiveRow1).not.toHaveBeenCalled()
+      } finally {
+        find2.destroy()
+        host2.remove()
+        outside.remove()
+      }
+    })
+
+    it('stops safely when onActiveRow destroys the instance synchronously', () => {
+      make({
+        sparseMaxChunks: 1000,
+        onActiveRow: () => {
+          find.destroy()
+        },
+      })
+      expect(() => select(4, 'needle')).not.toThrow()
+      expect(find.attachedChunks).toBe(0)
+      expect(find.query).toBe('')
+      expect(find.mode).toBe('full')
+    })
+
     it('keeps the chunk of a real band, updates incrementally without moving unrelated chunks, and keeps row order', () => {
-      make()
+      make({ sparseMaxChunks: 1000 })
       real([1])
       select(4, 'needle')
       expect(find.attachedChunks).toBe(2)
@@ -526,7 +865,7 @@ describe('createNativeFind', () => {
 
     it('reports the row of a match in a real cell', () => {
       const onActiveRow = vi.fn()
-      make({ onActiveRow })
+      make({ onActiveRow, sparseMaxChunks: 1000 })
       real([4])
       const cell = find.bandHost(4).querySelector('[data-row="451"] span:last-child')!.firstChild as Text
       document.getSelection()!.setBaseAndExtent(cell, 0, cell, 6)
@@ -537,7 +876,7 @@ describe('createNativeFind', () => {
 
     it('does not switch while the page has focus (the user types in the page)', () => {
       vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-      make()
+      make({ sparseMaxChunks: 1000 })
       select(4, 'needle')
       expect(find.mode).toBe('full')
       expect(find.query).toBe('')
@@ -552,13 +891,13 @@ describe('createNativeFind', () => {
     })
 
     it('stays in full mode for a query with a space', () => {
-      make()
+      make({ sparseMaxChunks: 1000 })
       select(4, 'row 450')
       expect(find.mode).toBe('full')
     })
 
     it('keeps the order of the chunks when they come back', () => {
-      make()
+      make({ sparseMaxChunks: 1000 })
       select(4, 'needle')
       find.reset()
       const order = [...host.querySelectorAll('[data-sp-chunk]')].map((e) => e.getAttribute('data-sp-chunk'))
@@ -567,7 +906,7 @@ describe('createNativeFind', () => {
 
     it('resets sparse mode on Ctrl+F and Cmd+F so a new query can match detached chunks', () => {
       const onReset = vi.fn()
-      make({ onReset })
+      make({ onReset, sparseMaxChunks: 1000 })
       select(4, 'needle')
       expect(find.mode).toBe('sparse')
       expect(find.attachedChunks).toBe(1)
@@ -589,7 +928,7 @@ describe('createNativeFind', () => {
   describe('reset', () => {
     it('returns to full mode with reset(), and tells the caller', () => {
       const onReset = vi.fn()
-      make({ onReset })
+      make({ onReset, sparseMaxChunks: 1000 })
       select(4, 'needle')
       find.reset()
       expect(find.mode).toBe('full')
@@ -599,30 +938,57 @@ describe('createNativeFind', () => {
     })
 
     it('returns to full mode on Escape in Firefox sparse mode', () => {
-      make()
+      make({ sparseMaxChunks: 1000 })
       select(4, 'needle')
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(find.mode).toBe('full')
       expect(find.attachedChunks).toBe(10)
     })
 
-    it('calls onReset on Escape in Chrome mode after a beforematch reveal (query empty, mode full)', () => {
+    it('calls onReset on Escape, Ctrl+F, and Cmd+F in full mode after a beforematch reveal', () => {
       const onReset = vi.fn()
       make({
         onReveal: (band) => real([band]),
         onReset,
       })
       document.getSelection()!.removeAllRanges()
-      chunk(4)!.removeAttribute('hidden')
-      chunk(4)!.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      const revealBand = (k: number) => {
+        chunk(k)!.removeAttribute('hidden')
+        chunk(k)!.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      }
+
+      revealBand(4)
       expect(find.query).toBe('')
       expect(find.mode).toBe('full')
-
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onReset).toHaveBeenCalledTimes(1)
       // Pressing Escape again with no new reveal is a no-op.
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onReset).toHaveBeenCalledTimes(1)
+
+      // Ctrl+F resets active full-mode reveal/direction state too.
+      revealBand(6)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true }))
+      expect(onReset).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true }))
+      expect(onReset).toHaveBeenCalledTimes(2)
+
+      // Cmd+F also resets active full-mode reveal state.
+      revealBand(7)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true }))
+      expect(onReset).toHaveBeenCalledTimes(3)
+    })
+
+    it('makes reset() and setRealBands() inert after destroy()', () => {
+      const onReset = vi.fn()
+      make({ onReset })
+      find.destroy()
+      expect(() => find.reset()).not.toThrow()
+      expect(() => find.setRealBands([0])).not.toThrow()
+      expect(onReset).not.toHaveBeenCalled()
+      expect(find.attachedChunks).toBe(0)
+      expect(find.realBands.size).toBe(0)
+      expect(host.children).toHaveLength(0)
     })
   })
 
@@ -661,9 +1027,370 @@ describe('createNativeFind', () => {
     })
 
     it('counts the rows that native find can reach in sparse mode too', () => {
-      make()
+      make({ sparseMaxChunks: 1000 })
       select(4, 'needle')
       expect(find.audit('needle').findable).toBe(2)
+    })
+
+    it('scopes audit to this host so a second equal grid produces zero false duplicates', () => {
+      const find1 = make()
+      const host2 = document.createElement('div')
+      document.body.append(host2)
+      const find2 = createNativeFind({
+        host: host2,
+        rowCount: ROWS,
+        rowHeight: RH,
+        rowsPerChunk: PER,
+        getRowText: text,
+      })
+      try {
+        expect(find1.audit('needle')).toMatchObject({
+          expected: 2,
+          expectedOccurrences: 2,
+          total: 2,
+          missing: [],
+          duplicates: [],
+          other: [],
+          corrupt: [],
+        })
+        expect(find2.audit('needle')).toMatchObject({
+          expected: 2,
+          expectedOccurrences: 2,
+          total: 2,
+          missing: [],
+          duplicates: [],
+          other: [],
+          corrupt: [],
+        })
+      } finally {
+        find2.destroy()
+        host2.remove()
+      }
+    })
+
+    it('reports per-row occurrence deficits in missing and skips visibility:hidden or display:none real cells', () => {
+      make({
+        rowCount: 3,
+        rowsPerChunk: 3,
+        getRowCells: (i) => (i === 0 ? ['dup', 'dup'] : i === 1 ? ['hidden-vis', 'ok'] : ['hidden-disp', 'ok']),
+      })
+      find.setRealBands([0])
+      const h = find.bandHost(0)
+      h.innerHTML =
+        '<div data-row="0"><span>dup</span><span>missing-second</span></div>' +
+        '<div data-row="1" style="visibility:hidden"><span>hidden-vis</span><span>ok</span></div>' +
+        '<div data-row="2"><span style="display:none">hidden-disp</span><span>ok</span></div>'
+
+      // Row 0 expects 2 occurrences of "dup" but renders only 1 -> must be reported in missing.
+      const dupAudit = find.audit('dup')
+      expect(dupAudit.expectedOccurrences).toBe(2)
+      expect(dupAudit.total).toBe(1)
+      expect(dupAudit.missing).toEqual([0])
+
+      // Row 1 inherits visibility:hidden -> not findable.
+      const visAudit = find.audit('hidden-vis')
+      expect(visAudit.total).toBe(0)
+      expect(visAudit.realMatches).toBe(0)
+      expect(visAudit.missing).toEqual([1])
+
+      // Row 2 has display:none cell -> not findable.
+      const dispAudit = find.audit('hidden-disp')
+      expect(dispAudit.total).toBe(0)
+      expect(dispAudit.realMatches).toBe(0)
+      expect(dispAudit.missing).toEqual([2])
+    })
+
+    it('reports zero visible matches in audit when host or an ancestor is hidden via display:none, visibility:hidden, or hidden', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+      host.style.display = 'none'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      host.style.display = ''
+
+      scroller.style.display = 'none'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.style.display = ''
+
+      host.style.visibility = 'hidden'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      host.style.visibility = ''
+
+      scroller.style.visibility = 'hidden'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.style.visibility = ''
+
+      scroller.hidden = true
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.hidden = false
+
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+    })
+
+    it('excludes chunks in audit when an author stylesheet sets display:none !important on an until-found ancestor or chunk', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // An ordinary hidden="until-found" ancestor remains searchable.
+        scroller.setAttribute('hidden', 'until-found')
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // Author stylesheet setting display:none !important on that hidden="until-found" ancestor must hide matches.
+        scroller.classList.add('hide-me')
+        style.textContent = '.hide-me { display: none !important; }'
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Removing the ancestor class restores findability.
+        scroller.classList.remove('hide-me')
+        scroller.removeAttribute('hidden')
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // Author stylesheet setting display:none !important on the chunk itself must also hide matches.
+        style.textContent = '[data-sp-chunk="0"] { display: none !important; }'
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        scroller.classList.remove('hide-me')
+        scroller.removeAttribute('hidden')
+        style.remove()
+      }
+    })
+
+    it('calculates CSS specificity for :is(), :not(), :has(), and :where() using maximum single-argument specificity', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const chunkEl = chunk(0)!
+      chunkEl.classList.add('a', 'b')
+      chunkEl.id = 'chunk-spec-test'
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // :is(.a, .b, .c) has specificity (0, 1, 0), so .a.b (0, 2, 0) wins and hides the chunk.
+        style.textContent = `
+          :is(.a, .b, .c) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Reversed source order: .a.b still beats :is(.a, .b, .c) by specificity.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :is(.a, .b, .c) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :not(.x, .y, .z) has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins and hides the chunk.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :not(.x, .y, .z) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :where(...) always has specificity (0, 0, 0), even with nested parentheses and IDs.
+        style.textContent = `
+          div { display: none !important; }
+          :where(#chunk-spec-test, :is(.a, .b.c)) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :is(.a, .a.b) takes the maximum argument specificity (0, 2, 0) and beats an earlier .a.b rule by source order.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :is(.a, .a.b) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // :has(.x, .y, .z) on an until-found ancestor has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
+        scroller.setAttribute('hidden', 'until-found')
+        scroller.classList.add('a', 'b')
+        host.classList.add('x')
+        style.textContent = `
+          :has(.x, .y, .z) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        scroller.removeAttribute('hidden')
+        scroller.classList.remove('a', 'b')
+        host.classList.remove('x')
+        chunkEl.classList.remove('a', 'b')
+        chunkEl.removeAttribute('id')
+        style.remove()
+      }
+    })
+
+    it('skips escaped commas and quoted delimiters when calculating :is() selector list specificity in audit', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const chunkEl = chunk(0)!
+      chunkEl.classList.add('a', 'b', 'a,b')
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // :is(.a, .x\,.y.z) matches via .a and has specificity (0, 3, 0) from .x\,.y.z, beating .a.b (0, 2, 0).
+        style.textContent = `
+          :is(.a, .x\\,.y.z) { display: none !important; }
+          .a.b { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Escaped comma class a,b inside :is(.a\,b, .x.y.z) keeps (0, 3, 0) and beats .a\,b.a (0, 2, 0).
+        style.textContent = `
+          :is(.a\\,b, .x.y.z) { display: none !important; }
+          .a\\,b.a { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Single escaped comma class :is(.a\,b, .c) has specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
+        style.textContent = `
+          :is(.a\\,b, .c) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        chunkEl.classList.remove('a', 'b', 'a,b')
+        style.remove()
+      }
+    })
+
+    it('stops audit, rangeOfHit, and beforematch at nested Scrollport instance boundaries', () => {
+      const outerReveal = vi.fn()
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['outer'], onReveal: outerReveal })
+      find.setRealBands([0])
+      const outerRow = document.createElement('div')
+      outerRow.setAttribute('data-row', '0')
+      const outerCell = document.createElement('div')
+      outerCell.append(document.createTextNode('outer'))
+      const innerHost = document.createElement('div')
+      outerCell.append(innerHost)
+      outerRow.append(outerCell)
+      find.bandHost(0).append(outerRow)
+
+      const innerReveal = vi.fn()
+      const inner = createNativeFind({
+        host: innerHost,
+        rowCount: 1,
+        rowHeight: RH,
+        rowsPerChunk: 1,
+        getRowCells: () => ['inner'],
+        onReveal: innerReveal,
+      })
+      try {
+        expect(host.hasAttribute('data-sp-host')).toBe(true)
+        expect(innerHost.hasAttribute('data-sp-host')).toBe(true)
+
+        // Outer audit must not count matches from the nested instance's chunks or real rows.
+        expect(find.audit('inner')).toMatchObject({
+          expected: 0,
+          expectedOccurrences: 0,
+          findable: 0,
+          total: 0,
+          realMatches: 0,
+          missing: [],
+          duplicates: [],
+          extra: [],
+          other: [],
+        })
+        expect(find.audit('outer')).toMatchObject({
+          expected: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+        expect(inner.audit('inner')).toMatchObject({
+          expected: 1,
+          total: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+
+        // Also test when the nested instance renders real rows inside the outer real cell.
+        inner.setRealBands([0])
+        const innerRow = document.createElement('div')
+        innerRow.setAttribute('data-row', '0')
+        innerRow.innerHTML = '<span>inner</span>'
+        inner.bandHost(0).append(innerRow)
+
+        expect(find.audit('inner')).toMatchObject({
+          expected: 0,
+          total: 0,
+          realMatches: 0,
+          extra: [],
+          other: [],
+        })
+        expect(inner.audit('inner')).toMatchObject({
+          expected: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+
+        // Outer rangeOfHit must not descend into the nested Scrollport host.
+        expect(rangeOfHit(outerRow, 'inner', 0)).toBeNull()
+        expect(rangeOfHit(outerRow, 'outer', 0)?.toString()).toBe('outer')
+
+        // A beforematch bubbling from the inner instance must not trigger the outer instance.
+        inner.setRealBands([])
+        const innerChunk = innerHost.querySelector<HTMLElement>('[data-sp-chunk="0"]')!
+        innerChunk.removeAttribute('hidden')
+        innerChunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
+        expect(innerReveal).toHaveBeenCalledTimes(1)
+        expect(outerReveal).not.toHaveBeenCalled()
+      } finally {
+        inner.destroy()
+      }
+      expect(innerHost.hasAttribute('data-sp-host')).toBe(false)
+    })
+
+    it('ends the current text run at a nested data-sp-host boundary in audit and rangeOfHit', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['left right'] })
+      find.setRealBands([0])
+      const outerRow = document.createElement('div')
+      outerRow.setAttribute('data-row', '0')
+      const outerCell = document.createElement('div')
+      outerCell.append(document.createTextNode('left'))
+      const innerHost = document.createElement('div')
+      outerCell.append(innerHost)
+      outerCell.append(document.createTextNode('right'))
+      outerRow.append(outerCell)
+      find.bandHost(0).append(outerRow)
+
+      const inner = createNativeFind({
+        host: innerHost,
+        rowCount: 1,
+        rowHeight: RH,
+        rowsPerChunk: 1,
+        getRowCells: () => ['INNER'],
+      })
+      try {
+        inner.setRealBands([0])
+        const innerRow = document.createElement('div')
+        innerRow.setAttribute('data-row', '0')
+        innerRow.innerHTML = '<span>INNER</span>'
+        inner.bandHost(0).append(innerRow)
+
+        expect(find.audit('leftright')).toMatchObject({ expected: 0, findable: 0, total: 0, realMatches: 0, extra: [], other: [] })
+        expect(rangeOfHit(outerRow, 'leftright', 0)).toBeNull()
+        expect(find.audit('left')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(find.audit('right')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(rangeOfHit(outerRow, 'left', 0)?.toString()).toBe('left')
+        expect(rangeOfHit(outerRow, 'right', 0)?.toString()).toBe('right')
+      } finally {
+        inner.destroy()
+      }
+    })
+
+    it('does not certify matches that cross block element boundaries inside a real cell', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['foobar'] })
+      find.setRealBands([0])
+      const h = find.bandHost(0)
+      h.innerHTML = '<div data-row="0"><div><div>foo</div><div>bar</div></div></div>'
+      const a = find.audit('foobar')
+      expect(a.total).toBe(0)
+      expect(a.missing).toEqual([0])
     })
 
     it('does not count inert text, which the find bar skips, but counts other text of the page', () => {

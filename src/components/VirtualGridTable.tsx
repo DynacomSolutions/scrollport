@@ -1,20 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   flexRender,
   getCoreRowModel,
   getExpandedRowModel,
   getSortedRowModel,
   useReactTable,
+  type Column,
   type ColumnDef,
   type ColumnSizingState,
   type ExpandedState,
+  type Header,
   type OnChangeFn,
   type Row,
   type SortingState,
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import type { NativeFind } from '../scrollport/core'
+import { DEFAULT_ROWS_PER_CHUNK, type NativeFind } from '../scrollport/core'
 import { BandPortals, bandsOfRows, useFindIndex } from '../scrollport/react'
+
+const CARD_ROWS_PER_CHUNK = 8
+const CARD_ESTIMATE_HEIGHT = 280
+const CARD_GROUP_ESTIMATE_HEIGHT = 160
+const CARD_GAP = 10
 
 export type ColumnMeta<TData extends object = object> = {
   fixed?: boolean
@@ -30,7 +37,7 @@ export type ColumnMeta<TData extends object = object> = {
 
 export type TableDisplayMode = 'table' | 'card' | 'auto'
 
-type VirtualGridTableProps<TData extends object> = {
+export type VirtualGridTableProps<TData extends object> = {
   tableId: string
   data: TData[]
   columns: ColumnDef<TData>[]
@@ -47,18 +54,260 @@ type VirtualGridTableProps<TData extends object> = {
   sorting?: SortingState
   onSortingChange?: OnChangeFn<SortingState>
   autoScrollX?: 'left' | 'right' | 'off'
+  /** Increment to re-apply the current horizontal auto-scroll direction on the same mount. */
+  autoScrollXTrigger?: number
   /**
-   * Native find: the browser find bar (Ctrl+F) finds text in every row of the table, including rows that are not drawn.
-   * Rows near the view draw the visible and sticky columns as real cells, while the hidden index holds the remaining
-   * columns. The pinned match band draws all columns so native find can scroll to any cell. Draw cell text with
-   * `IndexedText` (a plain element), and give `meta.findText` to every column whose cell shows more than the plain value,
-   * matching the cell text exactly. Works in table mode, not in card mode. Columns use their pixel `size` (no flexible tracks).
+   * Native find: the browser find bar (Ctrl+F) finds text in every expanded row of the table or card view, including
+   * rows that are not drawn. In table mode, rows near the view draw the visible and sticky columns as real cells, while
+   * the hidden index holds the remaining columns; the pinned match band draws all columns so native find can scroll to
+   * any cell. In card mode, department headers and user cards form one flattened virtualised sequence with bounded DOM.
+   * Draw cell text with `IndexedText` (a plain element), and give `meta.findText` to every column whose cell shows more
+   * than the plain value, matching the cell text exactly. Columns use their pixel `size` (no flexible tracks).
    */
   nativeFind?: boolean
+  /** Override the hidden index chunk size (defaults to 64 in table mode and 8 in card mode). */
+  rowsPerChunk?: number
   /** Called with the find index when it is ready and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
   /** Start with every group row expanded when the user has no saved state. */
   defaultExpanded?: boolean
+}
+
+type ScrollDerivedState = {
+  isScrolledY: boolean
+  lastLeftStickyIndex: number
+  activeStickySubheaderIndex: number
+  showStickySubheaderOverlay: boolean
+}
+
+type CachedRowCells = {
+  id: string
+  index: number
+  parentId: string | undefined
+  subRowCount: number
+  state: number
+  cells: readonly string[]
+}
+
+const INITIAL_SCROLL_DERIVED: ScrollDerivedState = {
+  isScrolledY: false,
+  lastLeftStickyIndex: -1,
+  activeStickySubheaderIndex: -1,
+  showStickySubheaderOverlay: false,
+}
+
+const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="button"]'
+const OVERLAY_INERT_ATTR = 'data-sp-overlay-inert'
+const OVERLAY_TEXT_ATTR = 'data-sp-overlay-text'
+const OVERLAY_AUTO_ARIA_LABEL_ATTR = 'data-sp-auto-aria-label'
+
+function readElementAccessibleText(el: HTMLElement): string {
+  const parts: string[] = []
+  const walk = (node: Node): boolean => {
+    if (node.nodeType === 3) {
+      const text = (node as Text).data
+      if (text.length > 0) {
+        parts.push(text)
+        return true
+      }
+      return false
+    }
+    if (node.nodeType === 1) {
+      const childEl = node as HTMLElement
+      if (childEl.getAttribute('aria-hidden') === 'true') {
+        return false
+      }
+      let foundText = false
+      for (let c = childEl.firstChild; c; c = c.nextSibling) {
+        if (walk(c)) {
+          foundText = true
+        }
+      }
+      if (!foundText) {
+        const ariaLabel = childEl.getAttribute('aria-label')
+        if (ariaLabel && ariaLabel.trim().length > 0) {
+          parts.push(ariaLabel)
+          return true
+        }
+      }
+      return foundText
+    }
+    return false
+  }
+  walk(el)
+  return parts.join('').replace(/\s+/g, ' ').trim()
+}
+
+function resolveStaticHeaderLabel<TData extends object>(column: Column<TData, unknown>): string | null {
+  const defHeader = column.columnDef.header
+  if (defHeader === undefined || defHeader === null) {
+    return column.id
+  }
+  if (typeof defHeader === 'string') {
+    return defHeader || column.id
+  }
+  if (typeof defHeader === 'number') {
+    return String(defHeader)
+  }
+  return null
+}
+
+type CardHeaderLabelProbeProps<TData extends object> = {
+  columnId: string
+  header: Header<TData, unknown>
+  onLabel: (columnId: string, label: string | null) => void
+}
+
+type TableHeaderLabelProps = {
+  columnId: string
+  observe: boolean
+  onLabel: (columnId: string, label: string | null) => void
+  children: ReactNode
+}
+
+function TableHeaderLabel({ columnId, observe, onLabel, children }: TableHeaderLabelProps) {
+  const labelRef = useRef<HTMLSpanElement>(null)
+
+  useLayoutEffect(() => {
+    if (!observe) {
+      onLabel(columnId, null)
+      return
+    }
+    const el = labelRef.current
+    if (!el) {
+      return
+    }
+    const sync = () => {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+    sync()
+    if (typeof MutationObserver !== 'function') {
+      return () => {
+        onLabel(columnId, null)
+      }
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'aria-hidden'],
+    })
+    return () => {
+      observer.disconnect()
+      onLabel(columnId, null)
+    }
+  }, [columnId, observe, onLabel])
+
+  useLayoutEffect(() => {
+    if (!observe) {
+      return
+    }
+    const el = labelRef.current
+    if (el) {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+  })
+
+  return (
+    <span ref={labelRef} className="header-label">
+      {children}
+    </span>
+  )
+}
+
+function CardHeaderLabelProbe<TData extends object>({ columnId, header, onLabel }: CardHeaderLabelProbeProps<TData>) {
+  const probeRef = useRef<HTMLSpanElement>(null)
+  const rendered = flexRender(header.column.columnDef.header, header.getContext())
+
+  useLayoutEffect(() => {
+    const el = probeRef.current
+    if (!el) {
+      return
+    }
+    const sync = () => {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+    sync()
+    if (typeof MutationObserver !== 'function') {
+      return () => {
+        onLabel(columnId, null)
+      }
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'aria-hidden'],
+    })
+    return () => {
+      observer.disconnect()
+      onLabel(columnId, null)
+    }
+  }, [columnId, onLabel])
+
+  useLayoutEffect(() => {
+    const el = probeRef.current
+    if (el) {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+  })
+
+  return <span ref={probeRef}>{rendered}</span>
+}
+const overlayTextToMirror = new WeakMap<Text, HTMLSpanElement>()
+const overlayMirrorToText = new WeakMap<HTMLSpanElement, Text>()
+
+function findLastSubheaderAtOrAbove(
+  subheaders: readonly { index: number }[],
+  scrollTop: number,
+  rowHeight: number,
+): { index: number } | null {
+  let lo = 0
+  let hi = subheaders.length - 1
+  let best = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (subheaders[mid].index * rowHeight <= scrollTop) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best >= 0 ? subheaders[best] : null
+}
+
+function computeScrollDerived(
+  scrollLeft: number,
+  scrollTop: number,
+  stickyIndices: readonly number[],
+  stickyActiveThresholdByIndex: ReadonlyMap<number, number>,
+  stickableSubheaders: readonly { index: number }[],
+  rowHeight: number,
+): ScrollDerivedState {
+  let lastLeftStickyIndex = -1
+  for (let i = stickyIndices.length - 1; i >= 0; i -= 1) {
+    const idx = stickyIndices[i]
+    if (scrollLeft > (stickyActiveThresholdByIndex.get(idx) ?? Number.POSITIVE_INFINITY)) {
+      lastLeftStickyIndex = idx
+      break
+    }
+  }
+
+  const active = findLastSubheaderAtOrAbove(stickableSubheaders, scrollTop, rowHeight)
+  const activeStickySubheaderIndex = active ? active.index : -1
+  const showStickySubheaderOverlay = active !== null && scrollTop > active.index * rowHeight
+
+  return {
+    isScrolledY: scrollTop > 0,
+    lastLeftStickyIndex,
+    activeStickySubheaderIndex,
+    showStickySubheaderOverlay,
+  }
 }
 
 export function VirtualGridTable<TData extends object>({
@@ -78,7 +327,9 @@ export function VirtualGridTable<TData extends object>({
   sorting: controlledSorting,
   onSortingChange,
   autoScrollX = 'off',
+  autoScrollXTrigger = 0,
   nativeFind = false,
+  rowsPerChunk,
   onFind,
   defaultExpanded = false,
 }: VirtualGridTableProps<TData>) {
@@ -99,8 +350,7 @@ export function VirtualGridTable<TData extends object>({
       return {}
     }
   })
-  const [scrollLeft, setScrollLeft] = useState(0)
-  const [scrollTop, setScrollTop] = useState(0)
+  const [scrollDerived, setScrollDerived] = useState<ScrollDerivedState>(INITIAL_SCROLL_DERIVED)
   const [hoveredResizeColumnId, setHoveredResizeColumnId] = useState<string | null>(null)
   const [hoveredSortColumnId, setHoveredSortColumnId] = useState<string | null>(null)
   const [isShiftPressed, setIsShiftPressed] = useState(false)
@@ -120,8 +370,43 @@ export function VirtualGridTable<TData extends object>({
 
   const tableContainerRef = useRef<HTMLDivElement>(null)
   const tableInnerRef = useRef<HTMLDivElement>(null)
-  const hasAppliedInitialAutoScrollRef = useRef(false)
+  const stickyOverlayRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const [probedHeaderLabels, setProbedHeaderLabels] = useState<Record<string, string>>({})
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia(`(max-width: ${mobileBreakpoint}px)`).matches)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const handleProbedHeaderLabel = useCallback((columnId: string, label: string | null) => {
+    if (!mountedRef.current) {
+      return
+    }
+    setProbedHeaderLabels((prev) => {
+      if (label === null) {
+        if (!(columnId in prev)) {
+          return prev
+        }
+        const next = { ...prev }
+        delete next[columnId]
+        return next
+      }
+      if (prev[columnId] === label) {
+        return prev
+      }
+      return { ...prev, [columnId]: label }
+    })
+  }, [])
+
+  const setInertRef = useCallback((el: HTMLDivElement | null) => {
+    if (el) {
+      el.setAttribute('inert', '')
+    }
+  }, [])
   const effectiveSorting = controlledSorting ?? sorting
   const effectiveExpanded = useMemo<ExpandedState>(() => {
     if (!autoExpandedRowIds || autoExpandedRowIds.length === 0) {
@@ -215,50 +500,113 @@ export function VirtualGridTable<TData extends object>({
     }
   }, [mobileBreakpoint])
 
+  const rows = table.getRowModel().rows
+  const visibleColumns = table.getVisibleLeafColumns()
+  const resolvedDisplayMode: Exclude<TableDisplayMode, 'auto'> = displayMode === 'auto' ? (isMobileViewport ? 'card' : 'table') : displayMode
+  const isTableMode = resolvedDisplayMode === 'table'
+  const isCardMode = resolvedDisplayMode === 'card'
+  const resizingColumnId = visibleColumns.find((column) => column.getIsResizing())?.id ?? null
+  const highlightedResizeColumnId = resizingColumnId ?? hoveredResizeColumnId
+
+  const { colStarts, totalColWidth, stickyLeftById, stickyIndices, stickyActiveThresholdByIndex } = useMemo(() => {
+    const starts: number[] = []
+    let runningStart = 0
+    const leftById = new Map<string, number>()
+    let stickyRunningLeft = 0
+    const indices: number[] = []
+
+    for (let i = 0; i < visibleColumns.length; i += 1) {
+      const column = visibleColumns[i]
+      starts.push(runningStart)
+      const size = column.getSize()
+      runningStart += size
+      const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+      if (meta.sticky) {
+        leftById.set(column.id, stickyRunningLeft)
+        stickyRunningLeft += size
+        indices.push(i)
+      }
+    }
+
+    const thresholds = new Map<number, number>()
+    for (const index of indices) {
+      const column = visibleColumns[index]
+      const stickyLeft = leftById.get(column.id) ?? edgeGutter
+      const naturalLeft = edgeGutter + (starts[index] ?? 0)
+      thresholds.set(index, Math.max(0, naturalLeft - stickyLeft))
+    }
+
+    return {
+      colStarts: starts,
+      totalColWidth: runningStart,
+      stickyLeftById: leftById,
+      stickyIndices: indices,
+      stickyActiveThresholdByIndex: thresholds,
+    }
+  }, [visibleColumns, columnSizing, edgeGutter])
+
+  const stickableSubheaders = useMemo(() => {
+    if (!isSubheaderRow || !isTableMode) {
+      return [] as { row: Row<TData>; index: number }[]
+    }
+    const list: { row: Row<TData>; index: number }[] = []
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]
+      if (isSubheaderRow(row) && (canSubheaderStick ? canSubheaderStick(row) : true)) {
+        list.push({ row, index: i })
+      }
+    }
+    return list
+  }, [rows, isSubheaderRow, canSubheaderStick, isTableMode])
+
   useEffect(() => {
+    if (!isTableMode) {
+      setScrollDerived((prev) => (prev === INITIAL_SCROLL_DERIVED ? prev : INITIAL_SCROLL_DERIVED))
+      return
+    }
     const scrollEl = tableContainerRef.current
     if (!scrollEl) {
       return
     }
 
-    const onScroll = () => {
-      setScrollLeft(scrollEl.scrollLeft)
-      setScrollTop(scrollEl.scrollTop)
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const next = computeScrollDerived(
+        scrollEl.scrollLeft,
+        scrollEl.scrollTop,
+        stickyIndices,
+        stickyActiveThresholdByIndex,
+        stickableSubheaders,
+        rowHeight,
+      )
+      setScrollDerived((prev) =>
+        prev.isScrolledY === next.isScrolledY &&
+        prev.lastLeftStickyIndex === next.lastLeftStickyIndex &&
+        prev.activeStickySubheaderIndex === next.activeStickySubheaderIndex &&
+        prev.showStickySubheaderOverlay === next.showStickySubheaderOverlay
+          ? prev
+          : next,
+      )
     }
 
-    onScroll()
+    const onScroll = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(measure)
+      }
+    }
+
+    measure()
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
     return () => {
+      cancelAnimationFrame(frame)
       scrollEl.removeEventListener('scroll', onScroll)
     }
-  }, [])
+  }, [isTableMode, stickyIndices, stickyActiveThresholdByIndex, stickableSubheaders, rowHeight])
 
-  const rows = table.getRowModel().rows
-  const sortedGroupRows = table.getSortedRowModel().rows
-  const visibleColumns = table.getVisibleLeafColumns()
-  const resolvedDisplayMode: Exclude<TableDisplayMode, 'auto'> = displayMode === 'auto' ? (isMobileViewport ? 'card' : 'table') : displayMode
-  const resizingColumnId = visibleColumns.find((column) => column.getIsResizing())?.id ?? null
-  const highlightedResizeColumnId = resizingColumnId ?? hoveredResizeColumnId
-
-  const colStarts: number[] = []
-  let runningStart = 0
-  for (const column of visibleColumns) {
-    colStarts.push(runningStart)
-    runningStart += column.getSize()
-  }
-  const totalColWidth = runningStart
-
-  const stickyLeftById = new Map<string, number>()
-  let stickyRunningLeft = 0
-  for (const column of visibleColumns) {
-    const meta = (column.columnDef.meta ?? {}) as ColumnMeta
-    if (meta.sticky) {
-      stickyLeftById.set(column.id, stickyRunningLeft)
-      stickyRunningLeft += column.getSize()
-    }
-  }
-
+  const findEnabled = nativeFind
   const columnVirtualizer = useVirtualizer({
+    enabled: isTableMode,
     horizontal: true,
     count: visibleColumns.length,
     getScrollElement: () => tableContainerRef.current,
@@ -266,245 +614,489 @@ export function VirtualGridTable<TData extends object>({
     overscan: 4,
   })
 
-  const findEnabled = nativeFind && resolvedDisplayMode === 'table'
   const rowVirtualizer = useVirtualizer({
+    enabled: isTableMode,
     count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => rowHeight,
-    // Native find swaps rows in 10-row bands (and draws all columns for the pinned hit band), so keep overscan small.
+    // Native find swaps rows in bands (and draws all columns for the pinned hit band), so keep overscan small.
     overscan: findEnabled ? 2 : 12,
   })
 
-  const cardGroupVirtualizer = useVirtualizer({
-    count: sortedGroupRows.length,
+  const cardItemVirtualizer = useVirtualizer({
+    enabled: isCardMode,
+    count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: (index) => {
-      const groupRow = sortedGroupRows[index]
-      if (!groupRow) {
-        return 320
+      const row = rows[index]
+      if (!row) {
+        return CARD_ESTIMATE_HEIGHT
       }
-      const expandedSubrows = groupRow.getIsExpanded() ? groupRow.subRows.length : 0
-      return 260 + expandedSubrows * 240
+      return isSubheaderRow && isSubheaderRow(row) ? CARD_GROUP_ESTIMATE_HEIGHT : CARD_ESTIMATE_HEIGHT
     },
-    overscan: 3,
+    gap: CARD_GAP,
+    overscan: 2,
   })
 
-  const virtualColumns = columnVirtualizer.getVirtualItems()
-  const virtualRows = rowVirtualizer.getVirtualItems()
+  const virtualColumns = isTableMode ? columnVirtualizer.getVirtualItems() : []
+  const virtualRows = isTableMode ? rowVirtualizer.getVirtualItems() : []
+  const virtualCardItems = isCardMode ? cardItemVirtualizer.getVirtualItems() : []
 
-  const stickyIndices = visibleColumns
-    .map((column, index) => ({ column, index }))
-    .filter(({ column }) => ((column.columnDef.meta ?? {}) as ColumnMeta).sticky)
-    .map(({ index }) => index)
-
-  const stickyActiveThresholdByIndex = new Map<number, number>()
-  for (const index of stickyIndices) {
-    const column = visibleColumns[index]
-    const stickyLeft = stickyLeftById.get(column.id) ?? edgeGutter
-    const naturalLeft = edgeGutter + (colStarts[index] ?? 0)
-    stickyActiveThresholdByIndex.set(index, Math.max(0, naturalLeft - stickyLeft))
-  }
-
-  const activeStickyIndices = stickyIndices.filter(
-    (index) => scrollLeft > (stickyActiveThresholdByIndex.get(index) ?? Number.POSITIVE_INFINITY),
-  )
-  const lastLeftStickyIndex = activeStickyIndices.length > 0 ? activeStickyIndices[activeStickyIndices.length - 1] : -1
-
-  const subheaderRows = useMemo(
-    () =>
-      isSubheaderRow
-        ? rows
-            .map((row, index) => ({ row, index }))
-            .filter(({ row }) => isSubheaderRow(row))
-        : [],
-    [rows, isSubheaderRow],
-  )
-
-  const candidateSubheaders = subheaderRows.filter(
-    ({ row, index }) => (canSubheaderStick ? canSubheaderStick(row) : true) && index * rowHeight <= scrollTop,
-  )
-
-  const activeStickySubheader = candidateSubheaders.length > 0 ? candidateSubheaders[candidateSubheaders.length - 1] : null
-  const activeStickySubheaderRow = activeStickySubheader?.row ?? null
+  const { isScrolledY, lastLeftStickyIndex, activeStickySubheaderIndex, showStickySubheaderOverlay } = scrollDerived
+  const activeStickySubheaderRow =
+    isTableMode && activeStickySubheaderIndex >= 0 && activeStickySubheaderIndex < rows.length
+      ? rows[activeStickySubheaderIndex]
+      : null
   const activeStickySubheaderId = activeStickySubheaderRow?.id ?? null
-  const showStickySubheaderOverlay = activeStickySubheader !== null && scrollTop > activeStickySubheader.index * rowHeight
+  const activeStickySubheaderExpanded = activeStickySubheaderRow?.getIsExpanded() ?? false
   const hasActiveStickySubheader = showStickySubheaderOverlay && activeStickySubheaderRow !== null
 
-  const renderIndexSet = new Set<number>([...stickyIndices, ...virtualColumns.map((item) => item.index)])
-  const renderIndices = Array.from(renderIndexSet).sort((a, b) => a - b)
+  const renderIndices = useMemo(() => {
+    const set = new Set<number>(stickyIndices)
+    for (const item of virtualColumns) {
+      set.add(item.index)
+    }
+    return Array.from(set).sort((a, b) => a - b)
+  }, [stickyIndices, virtualColumns])
 
-  // Native find. The index holds the text of every row of the row model, in the order that the table shows it. It is built
-  // again when the rows change (sort, filter, expand, new data). Rows near the view draw visible and sticky columns as real
-  // cells while the index keeps non-rendered columns. Cell texts are cached per row object and invalidated when columns or
-  // row expansion state change.
-  const findCellCache = useMemo(() => new WeakMap<Row<TData>, readonly string[]>(), [columns, visibleColumns, effectiveExpanded])
+  // Native find. The index holds the text of every expanded row of the row model, in the order that the table shows it.
+  // Cell texts are cached per underlying row record and TanStack row identity/index/tree state, so sorts reuse them while filters invalidate changed indices.
+  const findCellCache = useMemo(() => new WeakMap<TData, CachedRowCells>(), [columns, visibleColumns])
   const getRowCells = useCallback(
     (index: number): readonly string[] => {
       const row = rows[index]
-      let cells = findCellCache.get(row)
-      if (!cells) {
-        cells = visibleColumns.map((column) => {
-          const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
-          return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
-        })
-        findCellCache.set(row, cells)
+      const original = row.original
+      const state = (row.depth << 2) | (row.getCanExpand() ? (row.getIsExpanded() ? 1 : 2) : 0)
+      const subRowCount = row.subRows.length
+      const cached = findCellCache.get(original)
+      if (
+        cached &&
+        cached.id === row.id &&
+        cached.index === row.index &&
+        cached.parentId === row.parentId &&
+        cached.subRowCount === subRowCount &&
+        cached.state === state
+      ) {
+        return cached.cells
       }
+      const cells = visibleColumns.map((column) => {
+        const meta = (column.columnDef.meta ?? {}) as ColumnMeta<TData>
+        return meta.findText ? meta.findText(row) : String(row.getValue(column.id) ?? '')
+      })
+      findCellCache.set(original, { id: row.id, index: row.index, parentId: row.parentId, subRowCount, state, cells })
       return cells
     },
     [rows, visibleColumns, findCellCache],
   )
+
   const headerHeight = table.getHeaderGroups().length * rowHeight
-  const viewFirst = virtualRows.length ? virtualRows[0].index : 0
-  const viewLast = virtualRows.length ? virtualRows[virtualRows.length - 1].index : -1
-  const findPerChunk = 10
+  const activeFindPerChunk = rowsPerChunk ?? (isCardMode ? CARD_ROWS_PER_CHUNK : DEFAULT_ROWS_PER_CHUNK)
+  const activeRowHeight = isCardMode ? CARD_ESTIMATE_HEIGHT : rowHeight
+  const activeRowTop = isCardMode ? 0 : headerHeight
+  const activeVirtualItems = isCardMode ? virtualCardItems : virtualRows
+  const viewFirst = activeVirtualItems.length ? activeVirtualItems[0].index : 0
+  const viewLast = activeVirtualItems.length ? activeVirtualItems[activeVirtualItems.length - 1].index : -1
   const viewBands = useMemo(
-    () => bandsOfRows(viewFirst, viewLast, rows.length, findPerChunk),
-    [viewFirst, viewLast, rows.length],
+    () => bandsOfRows(viewFirst, viewLast, rows.length, activeFindPerChunk),
+    [viewFirst, viewLast, rows.length, activeFindPerChunk],
   )
-  // The columns that the real rows in view draw: the index keeps the text of the other columns.
-  const allColumnsRendered = renderIndices.length === visibleColumns.length
+  // In table mode, real rows in view draw visible and sticky columns while the index keeps omitted columns.
+  // In card mode, every mounted card draws all populated columns, so realCells is null.
+  const allColumnsRendered = isCardMode || renderIndices.length === visibleColumns.length
   const renderKey = allColumnsRendered ? '' : renderIndices.join(',')
-  const realCells = useMemo(() => (findEnabled && !allColumnsRendered ? renderIndices : null), [findEnabled, allColumnsRendered, renderKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const realCells = useMemo(
+    () => (findEnabled && isTableMode && !allColumnsRendered ? renderIndices : null),
+    [findEnabled, isTableMode, allColumnsRendered, renderKey], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const { find: findCore, realBands, pin } = useFindIndex(tableInnerRef, {
     enabled: findEnabled,
     realCells,
     rowCount: rows.length,
-    rowHeight,
-    rowTop: headerHeight,
+    rowHeight: activeRowHeight,
+    rowTop: activeRowTop,
     getRowCells,
-    rowsPerChunk: findPerChunk,
+    rowsPerChunk: activeFindPerChunk,
     viewBands,
     onFind,
   })
 
-  const topSpacer = !findEnabled && virtualRows.length > 0 ? virtualRows[0].start : 0
-  const bottomSpacer =
-    !findEnabled && virtualRows.length > 0 ? rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end : 0
+  // Keep the sticky overlay interactive (buttons stay clickable) while marking its duplicate text nodes inert for native Find.
+  useLayoutEffect(() => {
+    const overlayEl = stickyOverlayRef.current
+    if (!overlayEl) {
+      return
+    }
+    const tds = overlayEl.querySelectorAll<HTMLElement>('.td')
 
-  const trackForIndex = (index: number): string => {
-    const column = visibleColumns[index]
-    const meta = (column.columnDef.meta ?? {}) as ColumnMeta
-    const size = column.getSize()
-    const minPx = Math.max(meta.minPx ?? column.columnDef.minSize ?? 90, 70)
-    const wasResized = Object.prototype.hasOwnProperty.call(columnSizing, column.id)
-
-    if (meta.fixed || wasResized || nativeFind) {
-      return `${size}px`
+    const restoreMirrors = (root: HTMLElement) => {
+      for (const mirror of root.querySelectorAll<HTMLSpanElement>(`[${OVERLAY_TEXT_ATTR}]`)) {
+        const src = overlayMirrorToText.get(mirror)
+        if (src && src.parentNode === mirror.parentNode && src.data.length === 0) {
+          src.data = mirror.textContent ?? ''
+        }
+        if (src) {
+          overlayTextToMirror.delete(src)
+        }
+        overlayMirrorToText.delete(mirror)
+        mirror.remove()
+      }
     }
 
-    return `minmax(${minPx}px, 1fr)`
-  }
+    const restoreAriaLabels = (root: HTMLElement) => {
+      for (const el of root.querySelectorAll<HTMLElement>(`[${OVERLAY_AUTO_ARIA_LABEL_ATTR}]`)) {
+        if (el.getAttribute('aria-label') === el.getAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)) {
+          el.removeAttribute('aria-label')
+        }
+        el.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+      }
+    }
+
+    if (!findEnabled) {
+      for (const td of tds) {
+        restoreMirrors(td)
+        restoreAriaLabels(td)
+        td.removeAttribute('inert')
+        for (const el of td.querySelectorAll<HTMLElement>(`[${OVERLAY_INERT_ATTR}]`)) {
+          el.removeAttribute('inert')
+          el.removeAttribute(OVERLAY_INERT_ATTR)
+        }
+      }
+      return
+    }
+
+    const readVisibleLabel = (el: HTMLElement): string => {
+      const parts: string[] = []
+      const walk = (node: Node) => {
+        if (node.nodeType === 3) {
+          const t = node as Text
+          if (t.data.length > 0) {
+            parts.push(t.data)
+          }
+          return
+        }
+        if (node.nodeType === 1) {
+          const childEl = node as HTMLElement
+          if (childEl.getAttribute('aria-hidden') === 'true') {
+            return
+          }
+          for (let c = childEl.firstChild; c; c = c.nextSibling) {
+            walk(c)
+          }
+        }
+      }
+      walk(el)
+      return parts.join('').replace(/\s+/g, ' ').trim()
+    }
+
+    const suppressNonInteractiveText = (container: HTMLElement) => {
+      container.removeAttribute('inert')
+      container.removeAttribute(OVERLAY_INERT_ATTR)
+
+      // Prune orphaned mirror spans whose original React text node was removed.
+      for (const child of Array.from(container.children)) {
+        if (child.hasAttribute(OVERLAY_TEXT_ATTR)) {
+          const mirror = child as HTMLSpanElement
+          const src = overlayMirrorToText.get(mirror)
+          if (!src || src.parentNode !== container) {
+            if (src) {
+              overlayTextToMirror.delete(src)
+            }
+            overlayMirrorToText.delete(mirror)
+            mirror.remove()
+          }
+        }
+      }
+
+      for (const child of Array.from(container.childNodes)) {
+        if (child.nodeType === 3) {
+          const textNode = child as Text
+          const existingMirror = overlayTextToMirror.get(textNode)
+          if (textNode.data.trim().length > 0) {
+            if (existingMirror && existingMirror.parentNode === container) {
+              existingMirror.textContent = textNode.data
+            } else {
+              const mirror = container.ownerDocument.createElement('span')
+              mirror.setAttribute('inert', '')
+              mirror.setAttribute(OVERLAY_TEXT_ATTR, '')
+              mirror.style.pointerEvents = 'none'
+              mirror.textContent = textNode.data
+              textNode.after(mirror)
+              overlayTextToMirror.set(textNode, mirror)
+              overlayMirrorToText.set(mirror, textNode)
+            }
+            textNode.data = ''
+          } else if (existingMirror && existingMirror.parentNode === container && textNode.data.length > 0) {
+            overlayTextToMirror.delete(textNode)
+            overlayMirrorToText.delete(existingMirror)
+            existingMirror.remove()
+          }
+        } else if (child.nodeType === 1) {
+          const childEl = child as HTMLElement
+          if (childEl.hasAttribute(OVERLAY_TEXT_ATTR)) {
+            continue
+          }
+          if (childEl.matches(INTERACTIVE_SELECTOR) || childEl.querySelector(INTERACTIVE_SELECTOR)) {
+            suppressNonInteractiveText(childEl)
+          } else {
+            restoreMirrors(childEl)
+            childEl.setAttribute('inert', '')
+            childEl.setAttribute(OVERLAY_INERT_ATTR, '')
+          }
+        }
+      }
+
+      if (container.matches(INTERACTIVE_SELECTOR)) {
+        const hasAria = container.hasAttribute('aria-label')
+        const hasAuto = container.hasAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+        const currentAria = hasAria ? container.getAttribute('aria-label') : null
+        const autoAria = hasAuto ? container.getAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR) : null
+        const hasAuthorLabel = hasAria && (!hasAuto || currentAria !== autoAria)
+        if (hasAuthorLabel) {
+          if (hasAuto) {
+            container.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+          }
+        } else {
+          const text = readVisibleLabel(container)
+          if (text) {
+            if (currentAria !== text) {
+              container.setAttribute('aria-label', text)
+            }
+            if (autoAria !== text) {
+              container.setAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR, text)
+            }
+          } else if (hasAuto) {
+            if (hasAria && currentAria === autoAria) {
+              container.removeAttribute('aria-label')
+            }
+            container.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+          }
+        }
+      }
+    }
+
+    const syncOverlay = () => {
+      for (const td of overlayEl.querySelectorAll<HTMLElement>('.td')) {
+        if (!td.querySelector(INTERACTIVE_SELECTOR)) {
+          restoreMirrors(td)
+          restoreAriaLabels(td)
+          td.setAttribute('inert', '')
+          continue
+        }
+        suppressNonInteractiveText(td)
+      }
+    }
+
+    syncOverlay()
+
+    if (typeof MutationObserver !== 'function') {
+      return
+    }
+    const yieldOwnershipFromRecords = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (
+          record.type === 'attributes' &&
+          record.attributeName === 'aria-label' &&
+          record.target.nodeType === 1
+        ) {
+          const targetEl = record.target as HTMLElement
+          if (targetEl.hasAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)) {
+            targetEl.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+          }
+        }
+      }
+    }
+
+    let isSyncing = false
+    const observer = new MutationObserver((records) => {
+      if (isSyncing) {
+        return
+      }
+      isSyncing = true
+      try {
+        yieldOwnershipFromRecords(records)
+        syncOverlay()
+      } finally {
+        observer.takeRecords()
+        isSyncing = false
+      }
+    })
+    observer.observe(overlayEl, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label'],
+    })
+    return () => {
+      yieldOwnershipFromRecords(observer.takeRecords())
+      observer.disconnect()
+    }
+  }, [findEnabled, hasActiveStickySubheader, activeStickySubheaderId, activeStickySubheaderExpanded, renderKey, visibleColumns, rows])
+
+  const topSpacer = !findEnabled && isTableMode && virtualRows.length > 0 ? virtualRows[0].start : 0
+  const bottomSpacer =
+    !findEnabled && isTableMode && virtualRows.length > 0 ? rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end : 0
+
+  const trackForIndex = useCallback(
+    (index: number): string => {
+      const column = visibleColumns[index]
+      const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+      const size = column.getSize()
+      const minPx = Math.max(meta.minPx ?? column.columnDef.minSize ?? 90, 70)
+      const wasResized = Object.prototype.hasOwnProperty.call(columnSizing, column.id)
+
+      if (meta.fixed || wasResized || nativeFind) {
+        return `${size}px`
+      }
+
+      return `minmax(${minPx}px, 1fr)`
+    },
+    [visibleColumns, columnSizing, nativeFind],
+  )
 
   // The grid of a row that draws the columns `indices`. A column that is not drawn leaves space: a gap track of its width keeps
   // the drawn columns on their places (a column between two drawn columns, for example under the sticky columns).
-  const layoutOf = (indices: readonly number[]) => {
-    const colEnd = (index: number) => colStarts[index] + (visibleColumns[index]?.getSize() ?? 0)
-    const gapBefore = (position: number): number =>
-      position === 0 ? 0 : Math.max(0, colStarts[indices[position]] - colEnd(indices[position - 1]))
-    const first = indices[0] ?? 0
-    const last = indices[indices.length - 1] ?? -1
-    const leftPad = colStarts[first] ?? 0
-    const rightPad = last >= 0 ? totalColWidth - colEnd(last) : 0
-    const tracks = indices.flatMap((index, position) => {
-      const gap = gapBefore(position)
-      return gap > 0 ? [`${gap}px`, trackForIndex(index)] : [trackForIndex(index)]
-    })
-    return {
-      gridTemplateColumns: `${edgeGutter}px ${leftPad}px ${tracks.join(' ')} ${rightPad}px ${edgeGutter}px`,
-      renderCells: (render: (index: number) => ReactNode): ReactNode[] =>
-        indices.flatMap((index, position) => (gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" />, render(index)] : [render(index)])),
-    }
-  }
-  const viewLayout = layoutOf(renderIndices)
+  const layoutOf = useCallback(
+    (indices: readonly number[]) => {
+      const colEnd = (index: number) => colStarts[index] + (visibleColumns[index]?.getSize() ?? 0)
+      const gapBefore = (position: number): number =>
+        position === 0 ? 0 : Math.max(0, colStarts[indices[position]] - colEnd(indices[position - 1]))
+      const first = indices[0] ?? 0
+      const last = indices[indices.length - 1] ?? -1
+      const leftPad = colStarts[first] ?? 0
+      const rightPad = last >= 0 ? totalColWidth - colEnd(last) : 0
+      const tracks = indices.flatMap((index, position) => {
+        const gap = gapBefore(position)
+        return gap > 0 ? [`${gap}px`, trackForIndex(index)] : [trackForIndex(index)]
+      })
+      return {
+        gridTemplateColumns: `${edgeGutter}px ${leftPad}px ${tracks.join(' ')} ${rightPad}px ${edgeGutter}px`,
+        renderCells: (render: (index: number) => ReactNode): ReactNode[] =>
+          indices.flatMap((index, position) =>
+            gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" />, render(index)] : [render(index)],
+          ),
+      }
+    },
+    [colStarts, visibleColumns, totalColWidth, edgeGutter, trackForIndex],
+  )
+
+  const viewLayout = useMemo(() => layoutOf(renderIndices), [layoutOf, renderIndices])
   const { gridTemplateColumns, renderCells } = viewLayout
   // The band of the last find hit draws every column: the match may lie in a column that the view does not draw.
   const allIndices = useMemo(() => visibleColumns.map((_, index) => index), [visibleColumns])
-  const fullLayout = findEnabled && pin >= 0 ? layoutOf(allIndices) : null
+  const fullLayout = useMemo(() => (findEnabled && isTableMode && pin >= 0 ? layoutOf(allIndices) : null), [findEnabled, isTableMode, pin, layoutOf, allIndices])
 
   const stickyStyle = (stickyLeft: number): CSSProperties =>
     ({ '--sticky-left': `${edgeGutter + stickyLeft}px` }) as CSSProperties
 
   useEffect(() => {
-    if (resolvedDisplayMode !== 'table' || autoScrollX === 'off' || hasAppliedInitialAutoScrollRef.current) {
+    if (resolvedDisplayMode !== 'table' || autoScrollX === 'off') {
       return
     }
     const scrollEl = tableContainerRef.current
     if (!scrollEl) {
       return
     }
-    if (autoScrollX === 'left') {
-      scrollEl.scrollTo({ left: 0 })
-      hasAppliedInitialAutoScrollRef.current = true
-      return
+    const targetLeft = autoScrollX === 'left' ? 0 : Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth)
+    if (typeof scrollEl.scrollTo === 'function') {
+      scrollEl.scrollTo({ left: targetLeft })
+    } else {
+      scrollEl.scrollLeft = targetLeft
     }
-    const maxLeft = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth)
-    scrollEl.scrollTo({ left: maxLeft })
-    hasAppliedInitialAutoScrollRef.current = true
-  }, [autoScrollX, resolvedDisplayMode])
+  }, [autoScrollX, autoScrollXTrigger, resolvedDisplayMode])
 
   const renderBodyRow = (rowIndex: number, allColumns = false): ReactNode => {
-    const virtualRow = { index: rowIndex }
     const layout = allColumns ? (fullLayout ?? layoutOf(allIndices)) : viewLayout
-      const row = rows[virtualRow.index]
-      const cells = row.getVisibleCells()
-      const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
+    const row = rows[rowIndex]
+    const cells = row.getVisibleCells()
+    const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
 
-      const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
-      const isSourceUnderStickyOverlay =
-        showStickySubheaderOverlay && rowIsSubheader && row.id === activeStickySubheaderId
+    const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
+    const isSourceUnderStickyOverlay = showStickySubheaderOverlay && rowIsSubheader && row.id === activeStickySubheaderId
 
-      return (
-        <div
-          key={row.id}
-          data-row={virtualRow.index}
-          className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
-            isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
-          }${virtualRow.index === rows.length - 1 ? ' is-last-row' : ''}`}
-          style={{ gridTemplateColumns: layout.gridTemplateColumns, height: rowHeight }}
-        >
-          <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
-          <div aria-hidden="true" />
+    return (
+      <div
+        key={row.id}
+        data-row={rowIndex}
+        className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
+          isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
+        }${rowIndex === rows.length - 1 ? ' is-last-row' : ''}`}
+        style={{ gridTemplateColumns: layout.gridTemplateColumns, height: rowHeight }}
+      >
+        <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
+        <div aria-hidden="true" />
 
-          {layout.renderCells((index) => {
-            const column = visibleColumns[index]
-            const cell = cellsByColumnId.get(column.id)
-            const meta = (column.columnDef.meta ?? {}) as ColumnMeta
-            const numericClass = meta.numeric ? ' cell-numeric' : ''
-            const stickyClass = meta.sticky ? ' sticky-col' : ''
-            const leftShadowClass = meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
-            const resizeHighlightClass = column.id === highlightedResizeColumnId ? ' col-resize-highlight' : ''
-            const stickyLeft = stickyLeftById.get(column.id) ?? 0
+        {layout.renderCells((index) => {
+          const column = visibleColumns[index]
+          const cell = cellsByColumnId.get(column.id)
+          const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+          const numericClass = meta.numeric ? ' cell-numeric' : ''
+          const stickyClass = meta.sticky ? ' sticky-col' : ''
+          const leftShadowClass = meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
+          const resizeHighlightClass = column.id === highlightedResizeColumnId ? ' col-resize-highlight' : ''
+          const stickyLeft = stickyLeftById.get(column.id) ?? 0
 
-            if (!cell) {
-              return (
-                <div
-                  key={`missing-${row.id}-${column.id}`}
-                  className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
-                  style={stickyStyle(stickyLeft)}
-                  aria-hidden="true"
-                />
-              )
-            }
-
+          if (!cell) {
             return (
               <div
-                key={cell.id}
+                key={`missing-${row.id}-${column.id}`}
+                data-col={index}
                 className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
                 style={stickyStyle(stickyLeft)}
-              >
-                <span className="sticky-surface">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
-              </div>
+                aria-hidden="true"
+              />
             )
-          })}
+          }
 
-          <div aria-hidden="true" />
-          <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" />
-        </div>
-      )
+          return (
+            <div
+              key={cell.id}
+              data-col={index}
+              className={`td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
+              style={stickyStyle(stickyLeft)}
+            >
+              <span className="sticky-surface">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
+            </div>
+          )
+        })}
+
+        <div aria-hidden="true" />
+        <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" />
+      </div>
+    )
   }
 
-  if (resolvedDisplayMode === 'card') {
-    const hasActualValue = (row: Row<TData>, columnId: string): boolean => {
+  const leafHeaderByColumnId = isCardMode ? new Map(table.getLeafHeaders().map((header) => [header.column.id, header])) : null
+  const probeHeaders: Header<TData, unknown>[] = []
+  const headerLabelByColumnId = new Map<string, string>()
+  for (const column of visibleColumns) {
+    const staticLabel = resolveStaticHeaderLabel(column)
+    if (staticLabel !== null) {
+      headerLabelByColumnId.set(column.id, staticLabel)
+    } else {
+      if (isCardMode && leafHeaderByColumnId) {
+        const header = leafHeaderByColumnId.get(column.id)
+        if (header) {
+          probeHeaders.push(header)
+        }
+      }
+      headerLabelByColumnId.set(column.id, probedHeaderLabels[column.id] || column.id)
+    }
+  }
+  const headerProbeContainer =
+    isCardMode && probeHeaders.length > 0 ? (
+      <div ref={setInertRef} className="header-label-probe" style={{ display: 'none' }} aria-hidden="true">
+        {probeHeaders.map((header) => (
+          <CardHeaderLabelProbe key={header.column.id} columnId={header.column.id} header={header} onLabel={handleProbedHeaderLabel} />
+        ))}
+      </div>
+    ) : null
+
+  if (isCardMode) {
+    const hasActualValue = (row: Row<TData>, columnId: string, hasAccessor: boolean): boolean => {
+      if (!hasAccessor) {
+        return true
+      }
       const original = row.original as Record<string, unknown>
       if (!(columnId in original)) {
         return true
@@ -519,66 +1111,102 @@ export function VirtualGridTable<TData extends object>({
       return true
     }
 
-    const renderCardFields = (row: Row<TData>, keyPrefix: string) => {
+    const renderCardItem = (rowIndex: number, explicitStart?: number): ReactNode => {
+      const row = rows[rowIndex]
+      if (!row) {
+        return null
+      }
+      const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
       const cellsByColumnId = new Map(row.getVisibleCells().map((cell) => [cell.column.id, cell]))
+      const rowCells = findEnabled ? getRowCells(rowIndex) : null
+      const start =
+        explicitStart ?? cardItemVirtualizer.measurementsCache[rowIndex]?.start ?? rowIndex * (CARD_ESTIMATE_HEIGHT + CARD_GAP)
 
       return (
-        <div className="card-details">
-          {visibleColumns.map((column) => {
-            const cell = cellsByColumnId.get(column.id)
-            if (!cell || !hasActualValue(row, column.id)) {
-              return null
-            }
-            const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+        <article
+          key={`card-${row.id}`}
+          ref={cardItemVirtualizer.measureElement}
+          data-index={rowIndex}
+          data-row={rowIndex}
+          className={`${rowIsSubheader ? 'card-group-card' : 'card-subcard'} card-virtual-item`}
+          style={{ transform: `translateY(${start}px)` }}
+        >
+          <div className="card-details">
+            {visibleColumns.map((column, colIndex) => {
+              const cell = cellsByColumnId.get(column.id)
+              if (!cell) {
+                return null
+              }
+              const populated =
+                hasActualValue(row, column.id, Boolean(column.accessorFn)) ||
+                (rowCells !== null && rowCells[colIndex]?.trim().length > 0)
+              if (!populated) {
+                return null
+              }
+              const renderedCell = flexRender(cell.column.columnDef.cell, cell.getContext())
+              if (renderedCell === null || renderedCell === undefined || renderedCell === false) {
+                return null
+              }
+              const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+              const fieldLabel = headerLabelByColumnId.get(column.id) ?? column.id
+              const labelId = `${tableId}-card-${row.id}-${colIndex}-label`
 
-            return (
-              <div key={`${keyPrefix}-${cell.id}`} className={`card-field${meta.numeric ? ' card-field-numeric' : ''}`}>
-                <span className="card-field-label">{String(column.columnDef.header)}</span>
-                <span className="card-field-value">{flexRender(cell.column.columnDef.cell, cell.getContext())}</span>
-              </div>
-            )
-          })}
-        </div>
+              return (
+                <div
+                  key={`${rowIsSubheader ? 'group' : 'sub'}-card-field-${cell.id}`}
+                  className={`card-field${meta.numeric ? ' card-field-numeric' : ''}`}
+                  role="group"
+                  aria-label={findEnabled ? fieldLabel : undefined}
+                  aria-labelledby={findEnabled ? undefined : labelId}
+                >
+                  {findEnabled ? (
+                    <span className="card-field-label" data-label={fieldLabel} aria-hidden="true" />
+                  ) : (
+                    <span id={labelId} className="card-field-label">
+                      {fieldLabel}
+                    </span>
+                  )}
+                  <span className="card-field-value">{renderedCell}</span>
+                </div>
+              )
+            })}
+          </div>
+        </article>
       )
     }
 
+    const cardTotalHeight = Math.max(cardItemVirtualizer.getTotalSize(), rows.length > 0 ? activeRowHeight : 0)
+
     return (
       <div className="card-wrap" ref={tableContainerRef}>
-        <div className="card-groups-virtual" style={{ height: `${cardGroupVirtualizer.getTotalSize()}px` }}>
-          {cardGroupVirtualizer.getVirtualItems().map((virtualGroup) => {
-            const groupRow = sortedGroupRows[virtualGroup.index]
-            if (!groupRow) {
-              return null
-            }
-
-            return (
-              <article
-                key={`group-card-${groupRow.id}`}
-                ref={cardGroupVirtualizer.measureElement}
-                data-index={virtualGroup.index}
-                className="card-group-card card-group-virtual-item"
-                style={{ transform: `translateY(${virtualGroup.start}px)` }}
-              >
-                {renderCardFields(groupRow, 'group-card-field')}
-
-                {groupRow.getIsExpanded() && groupRow.subRows.length > 0 ? (
-                  <div className="card-subcards">
-                    {groupRow.subRows.map((subRow) => {
-                      return (
-                        <div key={`sub-card-${subRow.id}`} className="card-subcard">
-                          {renderCardFields(subRow, 'sub-card-field')}
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : null}
-              </article>
-            )
-          })}
+        {headerProbeContainer}
+        <div
+          className={`card-groups-virtual${findEnabled ? ' is-native-find' : ''}`}
+          ref={tableInnerRef}
+          style={{ height: `${cardTotalHeight}px` }}
+        >
+          {findEnabled ? (
+            <BandPortals
+              find={findCore}
+              bands={realBands}
+              rowCount={rows.length}
+              rowHeight={activeRowHeight}
+              rowTop={0}
+              rowsPerChunk={activeFindPerChunk}
+              render={(_band, first, end) => Array.from({ length: end - first }, (_, j) => renderCardItem(first + j))}
+            />
+          ) : (
+            virtualCardItems.map((virtualItem) => renderCardItem(virtualItem.index, virtualItem.start))
+          )}
         </div>
       </div>
     )
   }
+
+  const overlayCellsByColumnId =
+    hasActiveStickySubheader && activeStickySubheaderRow
+      ? new Map(activeStickySubheaderRow.getVisibleCells().map((cell) => [cell.column.id, cell]))
+      : null
 
   return (
     <div className="table-wrap" ref={tableContainerRef}>
@@ -597,8 +1225,8 @@ export function VirtualGridTable<TData extends object>({
         {table.getHeaderGroups().map((headerGroup) => (
           <div
             key={headerGroup.id}
-            className={`grid-row header-row${scrollTop > 0 ? ' is-vertically-sticky' : ''}${
-              !hasActiveStickySubheader && scrollTop > 0 ? ' top-sticky-shadow' : ''
+            className={`grid-row header-row${isScrolledY ? ' is-vertically-sticky' : ''}${
+              !hasActiveStickySubheader && isScrolledY ? ' top-sticky-shadow' : ''
             }`}
             style={{ gridTemplateColumns, height: rowHeight }}
           >
@@ -622,11 +1250,13 @@ export function VirtualGridTable<TData extends object>({
               const showPreviewSort = !sorted && isSortHovered
               const showShiftHint = showPreviewSort && hasOtherSort
 
+              const headerLabel = headerLabelByColumnId.get(column.id) ?? column.id
+
               return (
                 <div
                   key={header.id}
                   className={`th${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
-                  title={String(column.columnDef.header)}
+                  title={headerLabel}
                   style={stickyStyle(stickyLeft)}
                 >
                   <span className="sticky-surface">
@@ -638,17 +1268,21 @@ export function VirtualGridTable<TData extends object>({
                       onMouseLeave={() => setHoveredSortColumnId(null)}
                       title={
                         showShiftHint
-                          ? `Shift+Click to add ${String(column.columnDef.header)} to current sorting`
+                          ? `Shift+Click to add ${headerLabel} to current sorting`
                           : sorted === 'asc'
-                          ? `Sort ${String(column.columnDef.header)} descending`
-                          : sorted === 'desc'
-                            ? `Disable sorting for ${String(column.columnDef.header)}`
-                            : `Sort ${String(column.columnDef.header)} ascending`
+                            ? `Sort ${headerLabel} descending`
+                            : sorted === 'desc'
+                              ? `Disable sorting for ${headerLabel}`
+                              : `Sort ${headerLabel} ascending`
                       }
                     >
-                      <span className="header-label">
+                      <TableHeaderLabel
+                        columnId={column.id}
+                        observe={!header.isPlaceholder && resolveStaticHeaderLabel(column) === null}
+                        onLabel={handleProbedHeaderLabel}
+                      >
                         {header.isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())}
-                      </span>
+                      </TableHeaderLabel>
                       <span className={`header-sort-indicator${sorted ? ' is-active' : ''}${showPreviewSort ? ' is-preview' : ''}`} aria-hidden="true">
                         {sortSymbol || (showPreviewSort ? '↑' : '')}
                       </span>
@@ -666,7 +1300,7 @@ export function VirtualGridTable<TData extends object>({
                         onMouseDown={header.getResizeHandler()}
                         onTouchStart={header.getResizeHandler()}
                         onDoubleClick={() => header.column.resetSize()}
-                        aria-label={`Resize ${String(column.columnDef.header)} column`}
+                        aria-label={`Resize ${headerLabel} column`}
                         type="button"
                       />
                     ) : null}
@@ -680,16 +1314,16 @@ export function VirtualGridTable<TData extends object>({
           </div>
         ))}
 
-        {showStickySubheaderOverlay && activeStickySubheaderRow ? (
-          // The overlay repeats the text of a group row that lies in the table as well: the find bar must skip this copy.
-          <div className="department-sticky-overlay" style={{ top: headerHeight }} {...(findEnabled ? { inert: '' as unknown as boolean } : null)}>
+        {hasActiveStickySubheader && activeStickySubheaderRow && overlayCellsByColumnId ? (
+          // Keep interactive controls (such as group toggles) clickable while duplicate text is marked inert in useLayoutEffect.
+          <div className="department-sticky-overlay" ref={stickyOverlayRef} style={{ top: headerHeight }}>
             <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns, height: rowHeight }}>
               <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" />
               <div aria-hidden="true" />
 
               {renderCells((index) => {
                 const column = visibleColumns[index]
-                const cell = activeStickySubheaderRow.getVisibleCells().find((candidate) => candidate.column.id === column.id)
+                const cell = overlayCellsByColumnId.get(column.id)
                 const meta = (column.columnDef.meta ?? {}) as ColumnMeta
                 const numericClass = meta.numeric ? ' cell-numeric' : ''
                 const stickyClass = meta.sticky ? ' sticky-col' : ''
@@ -734,7 +1368,7 @@ export function VirtualGridTable<TData extends object>({
             rowCount={rows.length}
             rowHeight={rowHeight}
             rowTop={headerHeight}
-            rowsPerChunk={findPerChunk}
+            rowsPerChunk={activeFindPerChunk}
             render={(band, first, end) => Array.from({ length: end - first }, (_, j) => renderBodyRow(first + j, band === pin))}
           />
         ) : (
