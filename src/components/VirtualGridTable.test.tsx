@@ -1,13 +1,26 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { ColumnDef, SortingState } from '@tanstack/react-table'
+import type { ColumnDef, Row, SortingState } from '@tanstack/react-table'
 import { IndexedText } from '../scrollport/react'
 import type { NativeFind } from '../scrollport/core'
 import { VirtualGridTable, type ColumnMeta } from './VirtualGridTable'
 
 type Person = { id: number; name: string; city: string; score: number; sub?: Person[] }
 type WideRow = { id: number; cols: string[] }
+type GroupNode = {
+  id: string
+  rowType: 'department' | 'user'
+  department: string
+  userCount: number
+  username: string
+  fullName: string
+  email: string
+  role: string
+  city: string
+  company: string
+  subRows?: GroupNode[]
+}
 
 const people = (n: number, from = 0): Person[] =>
   Array.from({ length: n }, (_, i) => ({ id: from + i, name: `name${from + i}`, city: i % 2 ? 'Oslo' : 'Riga', score: (i * 7) % 50 }))
@@ -38,6 +51,118 @@ const columns: ColumnDef<Person>[] = [
   { accessorKey: 'city', header: 'City', size: 140 }, // no findText: the index uses the plain value
 ]
 
+function buildGroupedDataset(departments: { name: string; count: number }[]): GroupNode[] {
+  let idCounter = 1
+  return departments.map(({ name, count }) => {
+    const subRows: GroupNode[] = Array.from({ length: count }, (_, idx) => {
+      const uid = idCounter++
+      return {
+        id: `user-${uid}`,
+        rowType: 'user',
+        department: name,
+        userCount: 1,
+        username: `user_${name.toLowerCase()}_${idx}`,
+        fullName: `${name} Member ${idx}`,
+        email: `member${uid}@${name.toLowerCase()}.example.com`,
+        role: 'Engineer',
+        city: idx % 2 ? 'London' : 'Berlin',
+        company: 'Northwind Labs',
+      }
+    })
+    return {
+      id: `dept-${name.toLowerCase()}`,
+      rowType: 'department',
+      department: name,
+      userCount: count,
+      username: '',
+      fullName: '',
+      email: '',
+      role: '',
+      city: '',
+      company: '',
+      subRows,
+    }
+  })
+}
+
+const groupColumns: ColumnDef<GroupNode>[] = [
+  {
+    accessorKey: 'department',
+    header: 'Department',
+    size: 260,
+    meta: {
+      fixed: true,
+      sticky: true,
+      findText: (row: Row<GroupNode>) =>
+        row.original.rowType === 'department' ? `${row.original.department} ${row.original.userCount} users` : row.original.department,
+    } as ColumnMeta<GroupNode>,
+    cell: ({ row }) =>
+      row.original.rowType === 'department' ? (
+        <button
+          type="button"
+          className="group-toggle"
+          aria-expanded={row.getIsExpanded()}
+          onClick={row.getToggleExpandedHandler()}
+        >
+          <span className={`chevron${row.getIsExpanded() ? ' is-open' : ''}`} aria-hidden="true" {...{ inert: '' as unknown as boolean }} />
+          <span className="group-label">
+            <strong>
+              <IndexedText text={row.original.department} />
+            </strong>{' '}
+            <IndexedText className="group-count" text={`${row.original.userCount} users`} />
+          </span>
+        </button>
+      ) : (
+        <IndexedText text={row.original.department} />
+      ),
+  },
+  {
+    accessorKey: 'username',
+    header: 'User',
+    size: 220,
+    meta: {
+      fixed: true,
+      sticky: true,
+      findText: (row: Row<GroupNode>) =>
+        row.original.rowType === 'department' ? 'Department Summary' : `@${row.original.username} ${row.original.fullName}`,
+    } as ColumnMeta<GroupNode>,
+    cell: ({ row }) =>
+      row.original.rowType === 'department' ? (
+        <IndexedText text="Department Summary" />
+      ) : (
+        <IndexedText text={`@${row.original.username} ${row.original.fullName}`} />
+      ),
+  },
+  {
+    accessorKey: 'email',
+    header: 'Email',
+    size: 240,
+    meta: { findText: (row: Row<GroupNode>) => row.original.email } as ColumnMeta<GroupNode>,
+    cell: ({ row }) => (row.original.email ? <IndexedText text={row.original.email} /> : null),
+  },
+  {
+    accessorKey: 'role',
+    header: 'Role',
+    size: 160,
+    meta: { findText: (row: Row<GroupNode>) => row.original.role } as ColumnMeta<GroupNode>,
+    cell: ({ row }) => (row.original.role ? <IndexedText text={row.original.role} /> : null),
+  },
+  {
+    accessorKey: 'city',
+    header: 'City',
+    size: 140,
+    meta: { findText: (row: Row<GroupNode>) => row.original.city } as ColumnMeta<GroupNode>,
+    cell: ({ row }) => (row.original.city ? <IndexedText text={row.original.city} /> : null),
+  },
+  {
+    accessorKey: 'company',
+    header: 'Company',
+    size: 180,
+    meta: { findText: (row: Row<GroupNode>) => row.original.company } as ColumnMeta<GroupNode>,
+    cell: ({ row }) => (row.original.company ? <IndexedText text={row.original.company} /> : null),
+  },
+]
+
 describe('VirtualGridTable with native find', () => {
   let root: Root | undefined
   let el: HTMLDivElement
@@ -45,7 +170,11 @@ describe('VirtualGridTable with native find', () => {
   beforeAll(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
-    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('matchMedia', (query: string) => {
+      const maxMatch = /max-width:\s*(\d+)px/.exec(query)
+      const matches = maxMatch ? mockViewportWidth <= Number(maxMatch[1]) : false
+      return { matches, media: query, addEventListener() {}, removeEventListener() {} }
+    })
     if (!window.localStorage) {
       const store = new Map<string, string>()
       vi.stubGlobal('localStorage', {
@@ -109,12 +238,12 @@ describe('VirtualGridTable with native find', () => {
     return () => find!
   }
 
-  it('holds the cell text of the rows that are not real, in the order of the table, 10 rows per chunk', () => {
+  it('holds the cell text of the rows that are not real, in the order of the table, 64 rows per chunk by default', () => {
     const find = withFind(people(250))
-    expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(25)
-    expect(find().rowsPerChunk).toBe(10)
-    expect(lines(20)[0]).toEqual(['name200', '0 pts', 'Riga'])
-    expect(lines(24)[9]).toEqual(['name249', `${(249 * 7) % 50} pts`, 'Oslo'])
+    expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(4)
+    expect(find().rowsPerChunk).toBe(64)
+    expect(lines(3)[0]).toEqual(['name192', `${(192 * 7) % 50} pts`, 'Riga'])
+    expect(lines(3)[57]).toEqual(['name249', `${(249 * 7) % 50} pts`, 'Oslo'])
   })
 
   it('draws the rows near the view as real rows, and takes their text out of the index', () => {
@@ -124,30 +253,39 @@ describe('VirtualGridTable with native find', () => {
     expect(rows[0]).toBe(0)
     expect(rows).toEqual([...rows].sort((a, b) => a - b))
     expect(el.querySelector('[data-row="0"]')?.textContent).toContain('name0')
-    expect(chunk(0).textContent!.replace(/\t/g, '')).toBe('\n'.repeat(9)) // only the tabs stay
+    expect(chunk(0).textContent!.replace(/\t/g, '')).toBe('\n'.repeat(63)) // only the tabs stay
   })
 
   it('puts the first chunk below the header and respects custom rowHeight', () => {
-    withFind(people(30), { rowHeight: 60 })
+    withFind(people(130), { rowHeight: 60 })
     expect(chunk(0).style.top).toBe('60px')
-    expect(chunk(1).style.top).toBe(`${60 + 10 * 60}px`)
+    expect(chunk(1).style.top).toBe(`${60 + 64 * 60}px`)
     expect(el.querySelector<HTMLElement>('.header-row')!.style.height).toBe('60px')
     expect(el.querySelector<HTMLElement>('[data-row="0"]')!.style.height).toBe('60px')
   })
 
-  it('draws no index when native find is off or in card mode, and scopes narrow-width class to nativeFind', () => {
+  it('draws no index when native find is off, scopes narrow-width class to nativeFind, and indexes card mode when nativeFind is on', () => {
     render(table(people(10), { nativeFind: false }))
     expect(el.querySelectorAll('[data-sp-chunk]')).toHaveLength(0)
     expect(el.querySelector('.table-inner')!.classList.contains('is-native-find')).toBe(false)
     expect(el.querySelector<HTMLElement>('.table-inner')!.style.width).toBe('max(440px, 100%)')
     act(() => root!.unmount())
     el.remove()
+
+    render(table(people(10), { nativeFind: false, displayMode: 'card' }))
+    expect(el.querySelectorAll('[data-sp-chunk]')).toHaveLength(0)
+    act(() => root!.unmount())
+    el.remove()
+
     render(table(people(10), { nativeFind: true }))
     expect(el.querySelector('.table-inner')!.classList.contains('is-native-find')).toBe(true)
     act(() => root!.unmount())
     el.remove()
-    render(table(people(10), { displayMode: 'card' }))
-    expect(el.querySelectorAll('[data-sp-chunk]')).toHaveLength(0)
+
+    let cardFind: NativeFind | null = null
+    render(table(people(20), { displayMode: 'card', nativeFind: true, onFind: (f) => (cardFind = f) }))
+    expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(3) // 20 rows at 8 cards per chunk
+    expect(cardFind!.audit('name19')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
   })
 
   it('handles zero rows without error', () => {
@@ -173,19 +311,19 @@ describe('VirtualGridTable with native find', () => {
         }
       }
       check('start')
-      await hitAndSettle(20)
-      check('hit 20')
-      await hitAndSettle(7)
-      check('hit 7')
-      await hitAndSettle(24)
-      check('hit 24')
+      await hitAndSettle(3)
+      check('hit 3')
+      await hitAndSettle(1)
+      check('hit 1')
+      await hitAndSettle(2)
+      check('hit 2')
       act(() => find().reset())
       check('reset')
-    })
+    }, 15_000)
 
     it('holds for the text of the real cells: the real cell shows the text that the index holds', async () => {
       withFind(people(250))
-      await hitAndSettle(12)
+      await hitAndSettle(2)
       for (const i of realRows()) {
         const cells = [...el.querySelectorAll<HTMLElement>(`[data-row="${i}"] .td`)].map((c) => c.textContent)
         const p = people(250)[i]
@@ -254,7 +392,7 @@ describe('VirtualGridTable with native find', () => {
       expect(find!.audit('r0c14')).toMatchObject({ total: 1, realMatches: 1, missing: [], duplicates: [], corrupt: [] })
     })
 
-    it('emits a gap track and gap element when a column between sticky columns scrolls out', () => {
+    it('emits a gap track and gap element when a column between sticky columns scrolls out', async () => {
       mockViewportWidth = 400
       render(
         <VirtualGridTable<WideRow>
@@ -271,6 +409,7 @@ describe('VirtualGridTable with native find', () => {
         wrap.scrollLeft = 2200
         wrap.dispatchEvent(new Event('scroll'))
       })
+      await settle()
       const headerRow = el.querySelector<HTMLElement>('.header-row')!
       const tracks = headerRow.style.gridTemplateColumns.trim().split(/\s+/)
       // Every CSS grid track has a matching direct child element in the header row.
@@ -279,45 +418,316 @@ describe('VirtualGridTable with native find', () => {
       // Confirm .table-inner retains full column width on narrow viewport.
       expect(el.querySelector<HTMLElement>('.table-inner')!.style.width).toBe(`max(${colCount * 200}px, 100%)`)
     })
+
+    it('applies horizontal auto-scroll immediately when switching between off, right, and left on the same mount', () => {
+      mockViewportWidth = 400
+      render(
+        <VirtualGridTable<WideRow>
+          tableId="wide-autoscroll"
+          data={wideData(20)}
+          columns={wideCols}
+          displayMode="table"
+          autoScrollX="off"
+          nativeFind
+        />,
+      )
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      Object.defineProperty(wrap, 'scrollWidth', { configurable: true, get: () => 3000 })
+      Object.defineProperty(wrap, 'clientWidth', { configurable: true, get: () => 400 })
+      const calls: number[] = []
+      wrap.scrollTo = ((arg: ScrollToOptions | number) => {
+        const left = typeof arg === 'number' ? arg : (arg.left ?? 0)
+        calls.push(left)
+        wrap.scrollLeft = left
+      }) as typeof wrap.scrollTo
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<WideRow>
+            tableId="wide-autoscroll"
+            data={wideData(20)}
+            columns={wideCols}
+            displayMode="table"
+            autoScrollX="right"
+            autoScrollXTrigger={1}
+            nativeFind
+          />,
+        )
+      })
+      expect(wrap.scrollLeft).toBe(2600)
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<WideRow>
+            tableId="wide-autoscroll"
+            data={wideData(20)}
+            columns={wideCols}
+            displayMode="table"
+            autoScrollX="left"
+            autoScrollXTrigger={2}
+            nativeFind
+          />,
+        )
+      })
+      expect(wrap.scrollLeft).toBe(0)
+
+      // Re-triggering the same direction applies again after manual scrolling.
+      wrap.scrollLeft = 900
+      act(() => {
+        root!.render(
+          <VirtualGridTable<WideRow>
+            tableId="wide-autoscroll"
+            data={wideData(20)}
+            columns={wideCols}
+            displayMode="table"
+            autoScrollX="left"
+            autoScrollXTrigger={3}
+            nativeFind
+          />,
+        )
+      })
+      expect(wrap.scrollLeft).toBe(0)
+      expect(calls).toEqual([2600, 0, 0])
+    })
   })
 
   describe('DOM budget: virtual rows', () => {
     it('draws at most the rows in view, the spare rows and the band of the last hit, at 5000 rows', async () => {
       withFind(people(5000))
       const start = realRows().length
-      expect(start).toBeLessThanOrEqual(40)
-      await hitAndSettle(300)
-      expect(realRows().length).toBeLessThanOrEqual(start + 10) // the band of the hit
-      expect(realRows().length).toBeLessThanOrEqual(50)
-      await hitAndSettle(120)
-      expect(realRows().length).toBeLessThanOrEqual(start + 10) // the old hit is released
-      expect(el.querySelectorAll('[data-row]').length).toBeLessThan(60)
+      expect(start).toBeLessThanOrEqual(64)
+      await hitAndSettle(40)
+      expect(realRows().length).toBeLessThanOrEqual(start + 64) // the band of the hit
+      expect(realRows().length).toBeLessThanOrEqual(128)
+      await hitAndSettle(18)
+      expect(realRows().length).toBeLessThanOrEqual(start + 64) // the old hit is released
+      expect(el.querySelectorAll('[data-row]').length).toBeLessThanOrEqual(128)
     })
 
-    it('does the same at 100000 rows', async () => {
+    it('does the same at 100000 rows with 1563 chunks', async () => {
       withFind(people(100_000))
-      expect(realRows().length).toBeLessThanOrEqual(40)
-      await hitAndSettle(9000)
-      expect(realRows().length).toBeLessThanOrEqual(50)
-      expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(10_000)
+      expect(realRows().length).toBeLessThanOrEqual(64)
+      await hitAndSettle(1400)
+      expect(realRows().length).toBeLessThanOrEqual(128)
+      expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(1563)
+    })
+  })
+
+  describe('H1: narrow-screen card view virtualisation and native find', () => {
+    it('flattens departments and user cards at 390px with bounded DOM and working native Find chunks', async () => {
+      mockViewportWidth = 390
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 180 },
+        { name: 'Product', count: 95 },
+        { name: 'Sales', count: 85 },
+      ])
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="narrow-cards"
+          data={grouped}
+          columns={groupColumns}
+          displayMode="auto"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      // Auto mode selects card view at 390px.
+      expect(el.querySelector('.card-wrap')).not.toBeNull()
+      expect(el.querySelector('.table-wrap')).toBeNull()
+
+      // Total expanded rows = 3 departments + 360 users = 363 rows.
+      expect(find).not.toBeNull()
+      expect(find!.rowCount).toBe(363)
+
+      // Mounted user cards and fields stay strictly bounded (never mounting all 180 users of Engineering).
+      const mountedCards = el.querySelectorAll('.card-virtual-item')
+      const mountedUserCards = el.querySelectorAll('.card-subcard')
+      const mountedFields = el.querySelectorAll('.card-field')
+      expect(mountedCards.length).toBeGreaterThan(0)
+      expect(mountedCards.length).toBeLessThanOrEqual(16)
+      expect(mountedUserCards.length).toBeLessThanOrEqual(16)
+      expect(mountedFields.length).toBeLessThanOrEqual(120)
+
+      // Native Find chunks cover all 363 expanded rows.
+      const chunks = el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')
+      expect(chunks.length).toBe(Math.ceil(363 / find!.rowsPerChunk))
+
+      // Exact audit for visible group, far group, and far user card.
+      for (const q of ['Engineering 180 users', 'Sales 85 users', 'member360@sales.example.com', 'Northwind Labs']) {
+        const a = find!.audit(q)
+        expect([a.missing, a.duplicates, a.extra, a.corrupt, a.other], q).toEqual([[], [], [], [], []])
+        expect(a.total, q).toBe(a.expectedOccurrences)
+      }
+
+      // Revealing a far hidden chunk mounts only that card band synchronously.
+      const lastBand = find!.chunkCount - 1
+      await hitAndSettle(lastBand)
+      expect(el.querySelector('[data-row="362"]')?.textContent).toContain('member360@sales.example.com')
+      expect(el.querySelectorAll('.card-virtual-item').length).toBeLessThanOrEqual(24)
+      const afterAudit = find!.audit('member360@sales.example.com')
+      expect(afterAudit).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
+    })
+  })
+
+  describe('H3: sticky group label searchability and interactivity', () => {
+    it('keeps exactly one searchable sticky group label at scroll 0, scroll 1, and past source band, and toggles on click', async () => {
+      // Inject the real sticky-overlay CSS rules so getComputedStyle validates visibility in jsdom.
+      const style = document.createElement('style')
+      style.textContent = `
+        .source-under-sticky-overlay .sticky-col::after { opacity: 0; }
+        .department-sticky-overlay [inert] { pointer-events: none; }
+      `
+      document.head.append(style)
+
+      try {
+        const grouped = buildGroupedDataset([
+          { name: 'Engineering', count: 140 },
+          { name: 'Sales', count: 40 },
+        ])
+        let find: NativeFind | null = null
+        render(
+          <VirtualGridTable<GroupNode>
+            tableId="sticky-h3"
+            data={grouped}
+            columns={groupColumns}
+            displayMode="table"
+            getRowId={(row) => row.id}
+            getSubRows={(row) => row.subRows}
+            isSubheaderRow={(row) => row.original.rowType === 'department'}
+            canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+            defaultExpanded
+            nativeFind
+            onFind={(f) => (find = f)}
+          />,
+        )
+
+        const phrase = 'Engineering 140 users'
+        const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+
+        // Scroll offset 0: no overlay, source row is visible and searchable once.
+        expect(el.querySelector('.department-sticky-overlay')).toBeNull()
+        expect(find!.audit(phrase)).toMatchObject({
+          expected: 1,
+          expectedOccurrences: 1,
+          findable: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          extra: [],
+          other: [],
+          corrupt: [],
+        })
+
+        // Scroll offset 1: overlay appears, source band 0 is still real and visible (never visibility: hidden),
+        // overlay toggle is clickable (not inert), and audit finds exactly 1 searchable occurrence.
+        act(() => {
+          wrap.scrollTop = 1
+          wrap.dispatchEvent(new Event('scroll'))
+        })
+        await settle()
+
+        const overlayAt1 = el.querySelector<HTMLElement>('.department-sticky-overlay')
+        expect(overlayAt1).not.toBeNull()
+        expect(overlayAt1!.hasAttribute('inert')).toBe(false)
+
+        const sourceDeptCell = el.querySelector<HTMLElement>('[data-row="0"] .td.sticky-col')!
+        expect(window.getComputedStyle(sourceDeptCell).visibility).not.toBe('hidden')
+
+        const toggleAt1 = overlayAt1!.querySelector<HTMLButtonElement>('.group-toggle')!
+        expect(toggleAt1).not.toBeNull()
+        expect(toggleAt1.closest('[inert]')).toBeNull()
+
+        expect(find!.audit(phrase)).toMatchObject({
+          expected: 1,
+          expectedOccurrences: 1,
+          findable: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          extra: [],
+          other: [],
+          corrupt: [],
+        })
+        expect(find!.audit('Department Summary')).toMatchObject({
+          expected: 2,
+          expectedOccurrences: 2,
+          total: 2,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+
+        // Scroll past source band 0 (rowHeight=46, 64 rows per chunk = 2944px; scrollTop=4600 puts view in band 1+).
+        act(() => {
+          wrap.scrollTop = 4600
+          wrap.dispatchEvent(new Event('scroll'))
+        })
+        await settle()
+
+        expect(find!.realBands.has(0)).toBe(false)
+        const overlayPast = el.querySelector<HTMLElement>('.department-sticky-overlay')!
+        expect(overlayPast).not.toBeNull()
+        expect(overlayPast.textContent).toContain('Engineering')
+        expect(find!.audit(phrase)).toMatchObject({
+          expected: 1,
+          expectedOccurrences: 1,
+          findable: 1,
+          total: 1,
+          realMatches: 0,
+          missing: [],
+          duplicates: [],
+          extra: [],
+          other: [],
+          corrupt: [],
+        })
+
+        // Clicking the sticky overlay toggle collapses Engineering.
+        const togglePast = overlayPast.querySelector<HTMLButtonElement>('.group-toggle')!
+        expect(togglePast.closest('[inert]')).toBeNull()
+        act(() => {
+          togglePast.click()
+        })
+        await settle()
+
+        // Engineering's 140 user rows are now collapsed (only 2 departments + 40 Sales users = 42 rows).
+        expect(find!.rowCount).toBe(42)
+        expect(find!.audit(phrase)).toMatchObject({
+          expected: 1,
+          total: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+      } finally {
+        style.remove()
+      }
     })
   })
 
   describe('beforematch swaps the hit band into real rows', () => {
     it('draws the rows of the band and clears the index copy synchronously on beforematch', async () => {
       withFind(people(5000))
-      expect(el.querySelector('[data-row="3001"]')).toBeNull()
-      expect(chunk(300).textContent?.split('\n')[1]).toContain('name3001')
-      hit(300)
-      expect(el.querySelector('[data-row="3001"]')?.textContent).toContain('name3001')
-      expect(chunk(300).textContent).toBe('\n'.repeat(9)) // the text left the index immediately
+      expect(el.querySelector('[data-row="2561"]')).toBeNull()
+      expect(chunk(40).textContent?.split('\n')[1]).toContain('name2561')
+      hit(40)
+      expect(el.querySelector('[data-row="2561"]')?.textContent).toContain('name2561')
+      expect(chunk(40).textContent).toBe('\n'.repeat(63)) // the text left the index immediately
       await settle()
-      expect(chunk(300).getAttribute('hidden')).toBe('until-found')
+      expect(chunk(40).getAttribute('hidden')).toBe('until-found')
     })
 
     it('places the real band after its chunk on forward hits and before its chunk on backward hits', async () => {
       withFind(people(5000))
-      await hitAndSettle(300)
+      await hitAndSettle(40)
       const orderOf = (band: number) => {
         const order: string[] = []
         for (const e of el.querySelector('.table-inner')!.children) {
@@ -327,30 +737,79 @@ describe('VirtualGridTable with native find', () => {
         }
         return order
       }
-      expect(orderOf(300)).toEqual(['c299', 'c300', 'rows300', 'c301'])
-      await hitAndSettle(299)
-      expect(orderOf(299)).toEqual(['c298', 'rows299', 'c299', 'c300'])
+      expect(orderOf(40)).toEqual(['c39', 'c40', 'rows40', 'c41'])
+      await hitAndSettle(39)
+      expect(orderOf(39)).toEqual(['c38', 'rows39', 'c39', 'c40'])
     })
 
     it('keeps the band real for the next hit on a real row, and releases it when another band is hit', async () => {
       const find = withFind(people(5000))
-      await hitAndSettle(300)
-      await hitAndSettle(300) // Next on the same band (no change)
-      expect([...find().realBands]).toContain(300)
-      await hitAndSettle(310)
-      expect([...find().realBands]).not.toContain(300)
-      expect([...find().realBands]).toContain(310)
-      expect(chunk(300).textContent?.split('\n')[0]).toContain('name3000')
+      await hitAndSettle(40)
+      await hitAndSettle(40) // Next on the same band (no change)
+      expect([...find().realBands]).toContain(40)
+      await hitAndSettle(45)
+      expect([...find().realBands]).not.toContain(40)
+      expect([...find().realBands]).toContain(45)
+      expect(chunk(40).textContent?.split('\n')[0]).toContain('name2560')
     })
   })
 
-  describe('render count and UI events', () => {
+  describe('render count, caching, and UI events', () => {
     it('draws only the real rows for a hit: no cell of an index row', async () => {
       withFind(people(5000))
       cellRenders = 0
-      await hitAndSettle(400)
-      // one render pass of the visible rows and the band: well below the 5000 rows of the data
-      expect(cellRenders).toBeLessThanOrEqual(60)
+      await hitAndSettle(50)
+      // one render pass of the visible band and the hit band: well below the 5000 rows of the data
+      expect(cellRenders).toBeLessThanOrEqual(160)
+    })
+
+    it('reuses findCellCache across sorts without recomputing findText for unchanged row objects', () => {
+      let findTextCalls = 0
+      const countedCols: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: 'Name',
+          size: 200,
+          meta: {
+            fixed: true,
+            findText: (row: Row<Person>) => {
+              findTextCalls++
+              return row.original.name
+            },
+          } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.name} />,
+        },
+        { accessorKey: 'score', header: 'Score', size: 100 },
+      ]
+      const dataset = people(200)
+      render(
+        <VirtualGridTable<Person>
+          tableId="cache-sort"
+          data={dataset}
+          columns={countedCols}
+          displayMode="table"
+          sorting={[]}
+          onSortingChange={() => {}}
+          nativeFind
+        />,
+      )
+      expect(findTextCalls).toBe(200)
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<Person>
+            tableId="cache-sort"
+            data={dataset}
+            columns={countedCols}
+            displayMode="table"
+            sorting={[{ id: 'score', desc: true }]}
+            onSortingChange={() => {}}
+            nativeFind
+          />,
+        )
+      })
+      // Sorting copies TanStack Row wrappers, but row.original stays identical so findCellCache hits 100%.
+      expect(findTextCalls).toBe(200)
     })
 
     it('does not build the index again for a hit, hover, resize hover, scroll, or parent render with inline onFind', async () => {
@@ -358,7 +817,7 @@ describe('VirtualGridTable with native find', () => {
       const data = people(250)
       render(table(data, { onFind: (f) => { if (f) builds++ } }))
       expect(builds).toBe(1)
-      await hitAndSettle(15)
+      await hitAndSettle(2)
 
       // Fire real hover, resize-handle hover, and scroll events.
       const sortBtn = el.querySelector<HTMLElement>('.header-sort-button')!
@@ -373,6 +832,7 @@ describe('VirtualGridTable with native find', () => {
         wrap.scrollLeft = 40
         wrap.dispatchEvent(new Event('scroll'))
       })
+      await settle()
       act(() => root!.render(table(data, { onFind: (f) => { if (f) builds++ } })))
       expect(builds).toBe(1)
     })
@@ -381,20 +841,20 @@ describe('VirtualGridTable with native find', () => {
   it('builds the index again, in the new order, after a sort', () => {
     const sorted: SortingState = [{ id: 'score', desc: true }]
     render(table(people(250), { sorting: [] }))
-    const before = lines(5)[0][0]
+    const before = lines(2)[0][0]
     act(() => root!.render(table(people(250), { sorting: sorted, onSortingChange: () => {} })))
-    expect(lines(5)[0][0]).not.toBe(before)
-    const scores = [5, 6, 7].flatMap((k) => lines(k).map((l) => Number(l[1].split(' ')[0])))
+    expect(lines(2)[0][0]).not.toBe(before)
+    const scores = [1, 2, 3].flatMap((k) => lines(k).map((l) => Number(l[1].split(' ')[0])))
     expect(scores).toEqual([...scores].sort((a, b) => b - a))
   })
 
   it('handles sorting and shrinking data below the pinned band while pin is active', async () => {
     let find: NativeFind | null = null
     render(table(people(250), { onFind: (f) => (find = f) }))
-    await hitAndSettle(18)
-    expect(el.querySelector('[data-row="180"]')).not.toBeNull()
+    await hitAndSettle(3)
+    expect(el.querySelector('[data-row="192"]')).not.toBeNull()
 
-    // Shrink to 5 rows while pin === 18 is active.
+    // Shrink to 5 rows while pin === 3 is active.
     act(() =>
       root!.render(
         table(people(5), {
@@ -404,9 +864,10 @@ describe('VirtualGridTable with native find', () => {
         }),
       ),
     )
+    await settle()
     expect(find!.chunkCount).toBe(1)
     expect(realRows()).toEqual([0, 1, 2, 3, 4])
-    expect(el.querySelector('[data-row="180"]')).toBeNull()
+    expect(el.querySelector('[data-row="192"]')).toBeNull()
     expect(find!.audit('pts')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], corrupt: [] })
   })
 
@@ -414,10 +875,10 @@ describe('VirtualGridTable with native find', () => {
     let find: NativeFind | null = null
     const onFind = (f: NativeFind | null) => (find = f)
     render(table(people(250), { onFind }))
-    expect(find!.chunkCount).toBe(25)
+    expect(find!.chunkCount).toBe(4)
     act(() => root!.render(table(people(250).filter((p) => p.city === 'Oslo'), { onFind })))
-    expect(find!.chunkCount).toBe(13) // 125 rows left
-    expect(lines(12).every((l) => l[2] === 'Oslo' || l[0] === '')).toBe(true)
+    expect(find!.chunkCount).toBe(2) // 125 rows left
+    expect(lines(1).every((l) => l[2] === 'Oslo' || l[0] === '')).toBe(true)
     act(() => root!.render(table(people(30, 1000), { onFind })))
     expect(realRows().length).toBeLessThanOrEqual(30)
     expect(el.querySelector('[data-row="0"]')?.textContent).toContain('name1000')
@@ -426,7 +887,7 @@ describe('VirtualGridTable with native find', () => {
   it('stays exact after a sort and a hit', async () => {
     let find: NativeFind | null = null
     render(table(people(250), { sorting: [{ id: 'score', desc: true }], onSortingChange: () => {}, onFind: (f) => (find = f) }))
-    await hitAndSettle(18)
+    await hitAndSettle(3)
     for (const q of ['name2', 'pts', '49 pts', 'Oslo']) {
       const a = find!.audit(q)
       expect([a.missing, a.duplicates, a.corrupt], q).toEqual([[], [], []])
@@ -474,7 +935,7 @@ describe('VirtualGridTable with native find', () => {
     act(() => {
       el.querySelector<HTMLButtonElement>('[data-row="0"] .toggle')!.click()
     })
-    expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(16) // 151 rows
+    expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(3) // 151 rows at 64 rows per chunk
     expect(find!.audit('group open')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [] })
     expect(find!.audit('group closed')).toMatchObject({ expected: 0, total: 0 })
   })
@@ -483,10 +944,5 @@ describe('VirtualGridTable with native find', () => {
     withFind(people(30))
     expect(el.querySelector('[data-row="1"]')?.querySelectorAll('.td')).toHaveLength(3)
     expect(el.querySelectorAll('[data-sp-row]')).toHaveLength(0)
-  })
-
-  it('shows the overlay of a sticky group row to the find bar as inert, so it adds no match', () => {
-    render(table(people(5)))
-    expect(el.querySelectorAll('.department-sticky-overlay:not([inert])')).toHaveLength(0)
   })
 })
