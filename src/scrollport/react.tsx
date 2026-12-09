@@ -222,6 +222,27 @@ export type UseNativeFindOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'o
     onFind?: (find: NativeFind | null) => void
   }
 
+function useObservedRef<T extends HTMLElement>(): [RefObject<T>, T | null] {
+  const [el, setEl] = useState<T | null>(null)
+  const valueRef = useRef<T | null>(null)
+  const ref = useMemo(() => {
+    const obj = { current: null as T | null }
+    Object.defineProperty(obj, 'current', {
+      enumerable: true,
+      configurable: true,
+      get: () => valueRef.current,
+      set: (next: T | null) => {
+        if (valueRef.current !== next) {
+          valueRef.current = next
+          setEl(next)
+        }
+      },
+    })
+    return obj as RefObject<T>
+  }, [])
+  return [ref, el]
+}
+
 /**
  * Connects a scroller and a host element to the core, for a grid that draws its own rows. Pass a stable `getRowText`
  * or `getRowCells` (for example from `useCallback`): the index is built again when it changes. Returns the core object,
@@ -235,13 +256,8 @@ export function useNativeFind(options: UseNativeFindOptions) {
     throw new RangeError('overscan must be a non-negative safe integer')
   }
 
-  const scrollerRef = useRef<HTMLDivElement>(null)
-  const hostRef = useRef<HTMLDivElement>(null)
-  const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
-    const current = scrollerRef.current
-    if (current !== scrollerEl) setScrollerEl(current)
-  })
+  const [scrollerRef, scrollerEl] = useObservedRef<HTMLDivElement>()
+  const [hostRef, hostEl] = useObservedRef<HTMLDivElement>()
   const [view, setView] = useState<View>({ first: 0, end: Math.min(rowCount, 40) })
 
   // The rows in view, plus a few spare rows. The scroller is an external system, so this is an effect.
@@ -270,7 +286,7 @@ export function useNativeFind(options: UseNativeFindOptions) {
   }, [scrollerEl, rowCount, rowHeight, overscan])
 
   const viewBands = useMemo(() => bandsOfRows(view.first, view.end - 1, rowCount, per), [view.first, view.end, rowCount, per])
-  const { find, realBands, pin } = useFindIndex(hostRef, { ...options, viewBands })
+  const { find, realBands, pin } = useFindIndex(hostEl, { ...options, viewBands })
   return { scrollerRef, hostRef, find, realBands, pin, rowsPerChunk: per }
 }
 

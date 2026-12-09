@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { Component, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { BandPortals, IndexedText, NativeFindGrid, bandsOfRows, useFindIndex, useNativeFind } from './react'
 import type { NativeFind } from './core'
 
@@ -249,6 +249,96 @@ describe('NativeFindGrid', () => {
         expect(observed).toContain(scroller2)
 
         // Scroll the replacement scroller to row 100 (scrollTop = 2000, clientHeight = 200).
+        Object.defineProperty(scroller2, 'clientHeight', { configurable: true, value: 200 })
+        act(() => {
+          scroller2.scrollTop = 2000
+          scroller2.dispatchEvent(new Event('scroll'))
+        })
+        await settle()
+
+        expect(latestBands).toContain(10)
+        expect(el.querySelector('[data-row="100"]')).not.toBeNull()
+      } finally {
+        vi.stubGlobal('ResizeObserver', origRO)
+      }
+    })
+
+    it('rebinds scroll and ResizeObserver when a child component replaces the keyed scroller via its own state', async () => {
+      const observed: Element[] = []
+      const origRO = globalThis.ResizeObserver
+      class TrackingRO {
+        observe(target: Element) {
+          observed.push(target)
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.stubGlobal('ResizeObserver', TrackingRO)
+
+      try {
+        let latestBands: readonly number[] = []
+        let swapChildScroller: (() => void) | null = null
+
+        function ChildScrollerShell({
+          scrollerRef,
+          hostRef,
+          children,
+        }: {
+          scrollerRef: RefObject<HTMLDivElement>
+          hostRef: RefObject<HTMLDivElement>
+          children: ReactNode
+        }) {
+          const [childKey, setChildKey] = useState('c1')
+          swapChildScroller = () => setChildKey('c2')
+          return (
+            <div key={childKey} data-scroller={childKey} ref={scrollerRef} style={{ height: 200 }}>
+              <div ref={hostRef} style={{ position: 'relative', height: 200 * 20 }}>
+                {children}
+              </div>
+            </div>
+          )
+        }
+
+        function ParentUsingHook() {
+          const getRowCells = useCallback((i: number) => [`r${i}`, 'val'], [])
+          const f = useNativeFind({ rowCount: 200, rowHeight: 20, rowsPerChunk: 10, getRowCells })
+          latestBands = f.realBands
+          return (
+            <ChildScrollerShell scrollerRef={f.scrollerRef} hostRef={f.hostRef}>
+              <BandPortals
+                find={f.find}
+                bands={f.realBands}
+                rowCount={200}
+                rowHeight={20}
+                rowsPerChunk={10}
+                render={(_b, first, end) =>
+                  Array.from({ length: end - first }, (_, j) => (
+                    <div key={first + j} data-row={first + j}>
+                      <span>{`r${first + j}`}</span>
+                      <span>val</span>
+                    </div>
+                  ))
+                }
+              />
+            </ChildScrollerShell>
+          )
+        }
+
+        render(<ParentUsingHook />)
+        const scroller1 = el.querySelector<HTMLDivElement>('[data-scroller="c1"]')!
+        expect(observed).toContain(scroller1)
+
+        // Swap the keyed scroller from inside the child's own state without re-rendering ParentUsingHook first.
+        act(() => {
+          swapChildScroller!()
+        })
+        await settle()
+
+        const scroller2 = el.querySelector<HTMLDivElement>('[data-scroller="c2"]')!
+        expect(scroller2).not.toBeNull()
+        expect(scroller2).not.toBe(scroller1)
+        expect(observed).toContain(scroller2)
+
         Object.defineProperty(scroller2, 'clientHeight', { configurable: true, value: 200 })
         act(() => {
           scroller2.scrollTop = 2000
@@ -568,6 +658,65 @@ describe('NativeFindGrid', () => {
 
       // Changing only the row key replaces the DOM element while bands and realCells stay identical.
       act(() => root!.render(<PartialRowTable rowKey="r2" />))
+      const rowAfter = el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(rowAfter).not.toBe(rowBefore)
+      expect(rowAfter.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
+      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+    })
+
+    it('reattaches omitted-column hidden runs when a child component changes a partial row key via its own state', async () => {
+      let find: NativeFind | null = null
+      let swapRowKey: (() => void) | null = null
+      const stableCells = [0]
+      const stableBands = [0]
+      const getRowCells = () => ['visible-col0', 'omitted-col1']
+
+      function StatefulRowChild() {
+        const [rowKey, setRowKey] = useState('child-r1')
+        swapRowKey = () => setRowKey('child-r2')
+        return (
+          <div key={rowKey} data-row={0}>
+            <span data-col={0}>visible-col0</span>
+          </div>
+        )
+      }
+
+      function ParentWithHook() {
+        const host = useRef<HTMLDivElement>(null)
+        const state = useFindIndex(host, {
+          rowCount: 1,
+          rowHeight: 20,
+          rowsPerChunk: 10,
+          getRowCells,
+          viewBands: stableBands,
+          realCells: stableCells,
+          onFind: (f) => (find = f),
+        })
+        return (
+          <div ref={host} style={{ position: 'relative' }}>
+            <BandPortals
+              find={state.find}
+              bands={state.realBands}
+              rowCount={1}
+              rowHeight={20}
+              rowsPerChunk={10}
+              render={() => <StatefulRowChild />}
+            />
+          </div>
+        )
+      }
+
+      render(<ParentWithHook />)
+      const rowBefore = el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(rowBefore.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
+      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+
+      // Child replaces its own [data-row] key without re-rendering ParentWithHook.
+      act(() => {
+        swapRowKey!()
+      })
+      await settle()
+
       const rowAfter = el.querySelector<HTMLElement>('[data-row="0"]')!
       expect(rowAfter).not.toBe(rowBefore)
       expect(rowAfter.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
