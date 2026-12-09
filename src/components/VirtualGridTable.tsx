@@ -158,6 +158,65 @@ type CardHeaderLabelProbeProps<TData extends object> = {
   onLabel: (columnId: string, label: string | null) => void
 }
 
+type TableHeaderLabelProps = {
+  columnId: string
+  observe: boolean
+  onLabel: (columnId: string, label: string | null) => void
+  children: ReactNode
+}
+
+function TableHeaderLabel({ columnId, observe, onLabel, children }: TableHeaderLabelProps) {
+  const labelRef = useRef<HTMLSpanElement>(null)
+
+  useLayoutEffect(() => {
+    if (!observe) {
+      onLabel(columnId, null)
+      return
+    }
+    const el = labelRef.current
+    if (!el) {
+      return
+    }
+    const sync = () => {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+    sync()
+    if (typeof MutationObserver !== 'function') {
+      return () => {
+        onLabel(columnId, null)
+      }
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'aria-hidden'],
+    })
+    return () => {
+      observer.disconnect()
+      onLabel(columnId, null)
+    }
+  }, [columnId, observe, onLabel])
+
+  useLayoutEffect(() => {
+    if (!observe) {
+      return
+    }
+    const el = labelRef.current
+    if (el) {
+      onLabel(columnId, readElementAccessibleText(el))
+    }
+  })
+
+  return (
+    <span ref={labelRef} className="header-label">
+      {children}
+    </span>
+  )
+}
+
 function CardHeaderLabelProbe<TData extends object>({ columnId, header, onLabel }: CardHeaderLabelProbeProps<TData>) {
   const probeRef = useRef<HTMLSpanElement>(null)
   const rendered = flexRender(header.column.columnDef.header, header.getContext())
@@ -832,13 +891,29 @@ export function VirtualGridTable<TData extends object>({
     if (typeof MutationObserver !== 'function') {
       return
     }
+    const yieldOwnershipFromRecords = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (
+          record.type === 'attributes' &&
+          record.attributeName === 'aria-label' &&
+          record.target.nodeType === 1
+        ) {
+          const targetEl = record.target as HTMLElement
+          if (targetEl.hasAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)) {
+            targetEl.removeAttribute(OVERLAY_AUTO_ARIA_LABEL_ATTR)
+          }
+        }
+      }
+    }
+
     let isSyncing = false
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
       if (isSyncing) {
         return
       }
       isSyncing = true
       try {
+        yieldOwnershipFromRecords(records)
         syncOverlay()
       } finally {
         observer.takeRecords()
@@ -853,6 +928,7 @@ export function VirtualGridTable<TData extends object>({
       attributeFilter: ['aria-label'],
     })
     return () => {
+      yieldOwnershipFromRecords(observer.takeRecords())
       observer.disconnect()
     }
   }, [findEnabled, hasActiveStickySubheader, activeStickySubheaderId, activeStickySubheaderExpanded, renderKey, visibleColumns, rows])
@@ -990,7 +1066,7 @@ export function VirtualGridTable<TData extends object>({
     )
   }
 
-  const leafHeaderByColumnId = new Map(table.getLeafHeaders().map((header) => [header.column.id, header]))
+  const leafHeaderByColumnId = isCardMode ? new Map(table.getLeafHeaders().map((header) => [header.column.id, header])) : null
   const probeHeaders: Header<TData, unknown>[] = []
   const headerLabelByColumnId = new Map<string, string>()
   for (const column of visibleColumns) {
@@ -998,15 +1074,17 @@ export function VirtualGridTable<TData extends object>({
     if (staticLabel !== null) {
       headerLabelByColumnId.set(column.id, staticLabel)
     } else {
-      const header = leafHeaderByColumnId.get(column.id)
-      if (header) {
-        probeHeaders.push(header)
+      if (isCardMode && leafHeaderByColumnId) {
+        const header = leafHeaderByColumnId.get(column.id)
+        if (header) {
+          probeHeaders.push(header)
+        }
       }
       headerLabelByColumnId.set(column.id, probedHeaderLabels[column.id] || column.id)
     }
   }
   const headerProbeContainer =
-    probeHeaders.length > 0 ? (
+    isCardMode && probeHeaders.length > 0 ? (
       <div ref={setInertRef} className="header-label-probe" style={{ display: 'none' }} aria-hidden="true">
         {probeHeaders.map((header) => (
           <CardHeaderLabelProbe key={header.column.id} columnId={header.column.id} header={header} onLabel={handleProbedHeaderLabel} />
@@ -1132,7 +1210,6 @@ export function VirtualGridTable<TData extends object>({
 
   return (
     <div className="table-wrap" ref={tableContainerRef}>
-      {headerProbeContainer}
       <div
         className={`table-inner${findEnabled ? ' is-native-find' : ''}`}
         ref={tableInnerRef}
@@ -1199,9 +1276,13 @@ export function VirtualGridTable<TData extends object>({
                               : `Sort ${headerLabel} ascending`
                       }
                     >
-                      <span className="header-label">
+                      <TableHeaderLabel
+                        columnId={column.id}
+                        observe={!header.isPlaceholder && resolveStaticHeaderLabel(column) === null}
+                        onLabel={handleProbedHeaderLabel}
+                      >
                         {header.isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())}
-                      </span>
+                      </TableHeaderLabel>
                       <span className={`header-sort-indicator${sorted ? ' is-active' : ''}${showPreviewSort ? ' is-preview' : ''}`} aria-hidden="true">
                         {sortSymbol || (showPreviewSort ? '↑' : '')}
                       </span>

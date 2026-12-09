@@ -781,6 +781,53 @@ describe('VirtualGridTable with native find', () => {
       expect(firstCard().querySelector<HTMLElement>('.card-field-label')!.getAttribute('data-label')).toBe('Updated full name')
       expect(find!.audit('Updated full name')).toMatchObject({ expected: 0, total: 0, other: [] })
     })
+
+    it('mounts a function header only once in table mode without a hidden probe duplicate ID', () => {
+      let headerMounts = 0
+      function ReviewNameHeader() {
+        useState(() => {
+          headerMounts += 1
+          return null
+        })
+        return <span id="review-name">Name</span>
+      }
+
+      const tableFnCols: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: ReviewNameHeader,
+          size: 200,
+          meta: { findText: (row) => row.original.name } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.name} />,
+        },
+        {
+          accessorKey: 'city',
+          header: 'City',
+          size: 140,
+          meta: { findText: (row) => row.original.city } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.city} />,
+        },
+      ]
+
+      render(
+        <VirtualGridTable<Person>
+          tableId="table-fn-header-single-mount"
+          data={people(3)}
+          columns={tableFnCols}
+          displayMode="table"
+          nativeFind
+        />,
+      )
+
+      expect(headerMounts).toBe(1)
+      expect(el.querySelector('.header-label-probe')).toBeNull()
+      expect(el.querySelectorAll('#review-name')).toHaveLength(1)
+      const headerNode = document.getElementById('review-name')
+      expect(headerNode).not.toBeNull()
+      expect(headerNode!.closest('.header-label')).not.toBeNull()
+      expect(el.querySelector<HTMLElement>('.th')!.getAttribute('title')).toBe('Name')
+      expect(el.querySelector<HTMLElement>('.resize-handle')!.getAttribute('aria-label')).toBe('Resize Name column')
+    })
   })
 
   describe('H3: sticky group label searchability and interactivity', () => {
@@ -1226,6 +1273,102 @@ describe('VirtualGridTable with native find', () => {
       })
 
       // Clicking again removes the explicit aria-label prop, so the automatic label resumes.
+      act(() => {
+        btn.click()
+      })
+      await settle()
+
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(btn.getAttribute('data-sp-auto-aria-label')).toBe('Engineering')
+    })
+
+    it('preserves an explicit aria-label equal to the previous generated label when sticky button text changes', async () => {
+      function EqualExplicitLabelStickyButton({ department }: { department: string }) {
+        const [open, setOpen] = useState(false)
+        return (
+          <button
+            type="button"
+            className="equal-explicit-label-sticky-btn"
+            aria-label={open ? department : undefined}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? `${department} (open)` : department}
+          </button>
+        )
+      }
+
+      const equalCols: ColumnDef<GroupNode>[] = [
+        {
+          accessorKey: 'department',
+          header: 'Department',
+          size: 260,
+          meta: {
+            fixed: true,
+            sticky: true,
+            findText: (row: Row<GroupNode>) =>
+              row.original.rowType === 'department' ? row.original.department : 'Member row',
+          } as ColumnMeta<GroupNode>,
+          cell: ({ row }) =>
+            row.original.rowType === 'department' ? (
+              <EqualExplicitLabelStickyButton department={row.original.department} />
+            ) : (
+              <IndexedText text="Member row" />
+            ),
+        },
+        {
+          accessorKey: 'username',
+          header: 'User',
+          size: 200,
+          meta: { findText: (row: Row<GroupNode>) => (row.original.rowType === 'department' ? '' : `user-${row.original.id}`) } as ColumnMeta<GroupNode>,
+          cell: ({ row }) => (row.original.rowType === 'department' ? null : <IndexedText text={`user-${row.original.id}`} />),
+        },
+      ]
+
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 140 },
+        { name: 'Sales', count: 20 },
+      ])
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="sticky-equal-explicit-aria-label"
+          data={grouped}
+          columns={equalCols}
+          displayMode="table"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          nativeFind
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      act(() => {
+        wrap.scrollTop = 1
+        wrap.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+
+      const overlay = el.querySelector<HTMLElement>('.department-sticky-overlay')!
+      expect(overlay).not.toBeNull()
+      const btn = overlay.querySelector<HTMLButtonElement>('.equal-explicit-label-sticky-btn')!
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(btn.getAttribute('data-sp-auto-aria-label')).toBe('Engineering')
+
+      // Click sets explicit aria-label="Engineering" (same string as generated label) and text "Engineering (open)".
+      act(() => {
+        btn.click()
+      })
+      await settle()
+
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(btn.hasAttribute('data-sp-auto-aria-label')).toBe(false)
+      const mirror = btn.querySelector<HTMLSpanElement>('[data-sp-overlay-text]')!
+      expect(mirror).not.toBeNull()
+      expect(mirror.textContent).toBe('Engineering (open)')
+
+      // Clicking again removes explicit aria-label so automatic labelling resumes.
       act(() => {
         btn.click()
       })

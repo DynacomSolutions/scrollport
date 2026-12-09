@@ -1218,6 +1218,39 @@ describe('createNativeFind', () => {
       }
     })
 
+    it('skips escaped commas and quoted delimiters when calculating :is() selector list specificity in audit', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const chunkEl = chunk(0)!
+      chunkEl.classList.add('a', 'b', 'a,b')
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // :is(.a, .x\,.y.z) matches via .a and has specificity (0, 3, 0) from .x\,.y.z, beating .a.b (0, 2, 0).
+        style.textContent = `
+          :is(.a, .x\\,.y.z) { display: none !important; }
+          .a.b { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Escaped comma class a,b inside :is(.a\,b, .x.y.z) keeps (0, 3, 0) and beats .a\,b.a (0, 2, 0).
+        style.textContent = `
+          :is(.a\\,b, .x.y.z) { display: none !important; }
+          .a\\,b.a { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Single escaped comma class :is(.a\,b, .c) has specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
+        style.textContent = `
+          :is(.a\\,b, .c) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        chunkEl.classList.remove('a', 'b', 'a,b')
+        style.remove()
+      }
+    })
+
     it('stops audit, rangeOfHit, and beforematch at nested Scrollport instance boundaries', () => {
       const outerReveal = vi.fn()
       make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['outer'], onReveal: outerReveal })

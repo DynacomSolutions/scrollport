@@ -223,6 +223,26 @@ function countOf(text: string, needle: string): number {
 type StyleCache = Map<Element, CSSStyleDeclaration>
 type AuthorDisplayRule = { selectors: string[]; display: string; important: boolean; order: number }
 
+function isHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
+}
+
+function readEscapeEnd(src: string, backslashIndex: number): number {
+  let i = backslashIndex + 1
+  if (i >= src.length) return src.length
+  if (isHexDigit(src[i])) {
+    const maxHexEnd = Math.min(src.length, i + 6)
+    while (i < maxHexEnd && isHexDigit(src[i])) i++
+    if (i < src.length) {
+      if (src[i] === '\r' && src[i + 1] === '\n') i += 2
+      else if (src[i] === ' ' || src[i] === '\t' || src[i] === '\n' || src[i] === '\r' || src[i] === '\f') i++
+    }
+    return i
+  }
+  return i + 1
+}
+
 function splitSelectorList(selectorText: string): string[] {
   const out: string[] = []
   let depthParen = 0
@@ -233,10 +253,19 @@ function splitSelectorList(selectorText: string): string[] {
     const ch = selectorText[i]
     if (quote) {
       if (ch === '\\') {
-        i++
+        i = readEscapeEnd(selectorText, i) - 1
         continue
       }
       if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\\') {
+      i = readEscapeEnd(selectorText, i) - 1
+      continue
+    }
+    if (ch === '/' && selectorText[i + 1] === '*') {
+      const end = selectorText.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 1 : selectorText.length - 1
       continue
     }
     if (ch === '"' || ch === "'") quote = ch
@@ -266,7 +295,7 @@ function readBalancedParen(src: string, openIndex: number): { content: string; e
     const ch = src[i]
     if (quote) {
       if (ch === '\\') {
-        i += 2
+        i = readEscapeEnd(src, i)
         continue
       }
       if (ch === quote) quote = ''
@@ -274,7 +303,7 @@ function readBalancedParen(src: string, openIndex: number): { content: string; e
       continue
     }
     if (ch === '\\') {
-      i += 2
+      i = readEscapeEnd(src, i)
       continue
     }
     if (ch === '/' && src[i + 1] === '*') {
@@ -303,7 +332,7 @@ function readBalancedBracket(src: string, openIndex: number): number {
     const ch = src[i]
     if (quote) {
       if (ch === '\\') {
-        i += 2
+        i = readEscapeEnd(src, i)
         continue
       }
       if (ch === quote) quote = ''
@@ -311,7 +340,7 @@ function readBalancedBracket(src: string, openIndex: number): number {
       continue
     }
     if (ch === '\\') {
-      i += 2
+      i = readEscapeEnd(src, i)
       continue
     }
     if (ch === '/' && src[i + 1] === '*') {
@@ -345,8 +374,9 @@ function readIdent(src: string, start: number): { ident: string; endIndex: numbe
   while (i < src.length) {
     const ch = src[i]
     if (ch === '\\' && i + 1 < src.length) {
-      ident += src.slice(i, i + 2)
-      i += 2
+      const end = readEscapeEnd(src, i)
+      ident += src.slice(i, end)
+      i = end
       continue
     }
     if (isIdentChar(ch)) {
@@ -367,14 +397,19 @@ function extractNthOfSelector(arg: string): string | null {
     const ch = arg[i]
     if (quote) {
       if (ch === '\\') {
-        i++
+        i = readEscapeEnd(arg, i) - 1
         continue
       }
       if (ch === quote) quote = ''
       continue
     }
     if (ch === '\\') {
-      i++
+      i = readEscapeEnd(arg, i) - 1
+      continue
+    }
+    if (ch === '/' && arg[i + 1] === '*') {
+      const end = arg.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 1 : arg.length - 1
       continue
     }
     if (ch === '"' || ch === "'") quote = ch
@@ -423,7 +458,7 @@ function selectorSpecificity(selector: string): [number, number, number] {
       i++
       while (i < selector.length) {
         if (selector[i] === '\\') {
-          i += 2
+          i = readEscapeEnd(selector, i)
           continue
         }
         if (selector[i] === q) {
