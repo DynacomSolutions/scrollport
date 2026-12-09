@@ -24,68 +24,124 @@ export type UseFindIndexOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'on
     onFind?: (find: NativeFind | null) => void
   }
 
+export type HostTarget = RefObject<HTMLElement | null> | HTMLElement | null
+
+function isRefObject(host: HostTarget): host is RefObject<HTMLElement | null> {
+  return host !== null && typeof host === 'object' && 'current' in host
+}
+
+function validateGeometry(rowCount: number, rowHeight: number, rowsPerChunk: number, rowTop = 0, sparseMaxChunks?: number): number {
+  const maxChunks = chunkCount(rowCount, rowsPerChunk)
+  if (!Number.isFinite(rowHeight) || rowHeight <= 0) {
+    throw new RangeError('rowHeight must be a positive finite number')
+  }
+  if (!Number.isFinite(rowTop)) {
+    throw new RangeError('rowTop must be a finite number')
+  }
+  if (sparseMaxChunks !== undefined && (!Number.isInteger(sparseMaxChunks) || sparseMaxChunks < 0)) {
+    throw new RangeError('sparseMaxChunks must be a non-negative integer')
+  }
+  return maxChunks
+}
+
 /** The bands of the rows `first` to `last` (both included), as a list. */
 export function bandsOfRows(first: number, last: number, rowCount: number, rowsPerChunk: number): number[] {
-  if (rowCount <= 0 || last < first) return []
+  const maxChunks = chunkCount(rowCount, rowsPerChunk)
+  if (rowCount === 0 || !Number.isFinite(first) || !Number.isFinite(last) || last < first || last < 0 || first >= rowCount) {
+    return []
+  }
   const a = chunkOfRow(Math.max(0, first), rowsPerChunk)
-  const b = chunkOfRow(Math.min(rowCount - 1, last), rowsPerChunk)
+  const b = Math.min(chunkOfRow(Math.min(rowCount - 1, last), rowsPerChunk), maxChunks - 1)
   const out: number[] = []
-  for (let k = a; k <= Math.min(b, chunkCount(rowCount, rowsPerChunk) - 1); k++) out.push(k)
+  for (let k = a; k <= b; k++) out.push(k)
   return out
 }
 
 /**
  * Builds the native find index inside a host element that you render, and removes it again. The index is built again
- * when the row count or an accessor changes (sort, filter, new data).
+ * when the host element, row count, geometry, or an accessor changes (sort, filter, new data).
+ *
+ * Accepts either a `RefObject<HTMLElement | null>` (tracks `.current` element replacement automatically) or a direct
+ * `HTMLElement | null` from a callback ref.
  *
  * Returns the core object (`null` until the index is built), `realBands`, the bands that you draw as real rows (the bands
  * in view, `viewBands`, and the band of the last find hit), and `pin`, the band of the last hit (`-1`: none). The band
  * `pin` draws all columns. Draw band `k` with `BandPortals`.
- *
- * The real rows hold the text that the find bar matches. The index holds the text of all other rows. When the find bar
- * hits hidden index text, the browser tells the page first (`beforematch`). The hook draws the real rows of that band at
- * once (`flushSync`). The band stays real until the next hit on another band, Escape, or a new index.
  */
-export function useFindIndex(hostRef: RefObject<HTMLElement>, options: UseFindIndexOptions) {
-  const { rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk, sparseMaxChunks, enabled = true, viewBands, realCells = null, onFind } = options
-  const [find, setFind] = useState<NativeFind | null>(null)
-  const [pin, setPin] = useState(-1)
+export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
+  const {
+    rowCount,
+    rowHeight,
+    rowTop,
+    getRowText,
+    getRowCells,
+    rowsPerChunk,
+    sparseMaxChunks,
+    enabled = true,
+    viewBands,
+    realCells = null,
+    onFind,
+  } = options
+  const per = rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
+  const maxChunks = validateGeometry(rowCount, rowHeight, per, rowTop ?? 0, sparseMaxChunks)
+
+  const refTarget = isRefObject(host)
+  const [refHost, setRefHost] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!refTarget) return
+    const current = host.current
+    if (current !== refHost) setRefHost(current)
+  })
+  const hostEl = refTarget ? refHost : host
+
+  // Model generation token: changes synchronously when any index-building input changes so stale pins discard immediately.
+  const model = useMemo(
+    () => ({ hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk: per, sparseMaxChunks }),
+    [hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, per, sparseMaxChunks],
+  )
+
+  const [findState, setFindState] = useState<{ core: NativeFind; model: object } | null>(null)
+  const [pinState, setPinState] = useState<{ band: number; model: object } | null>(null)
   const onFindRef = useRef(onFind)
   onFindRef.current = onFind
 
   useEffect(() => {
-    const host = hostRef.current
-    if (!enabled || !host || (!getRowText && !getRowCells)) return
-    const source: NativeFindSource = getRowCells ? { getRowCells } : { getRowText: getRowText! }
+    if (!model.enabled || !model.hostEl || (!model.getRowText && !model.getRowCells)) {
+      setFindState((prev) => (prev ? null : prev))
+      setPinState((prev) => (prev ? null : prev))
+      return
+    }
+    const source: NativeFindSource = model.getRowCells ? { getRowCells: model.getRowCells } : { getRowText: model.getRowText! }
     const core = createNativeFind({
       ...source,
-      host,
-      rowCount,
-      rowHeight,
-      rowTop,
-      rowsPerChunk,
-      sparseMaxChunks,
+      host: model.hostEl,
+      rowCount: model.rowCount,
+      rowHeight: model.rowHeight,
+      rowTop: model.rowTop,
+      rowsPerChunk: model.rowsPerChunk,
+      sparseMaxChunks: model.sparseMaxChunks,
       // The browser is about to show a match in a hidden chunk. Draw the real rows now, before it scrolls to the match.
-      onReveal: (band) => flushSync(() => setPin(band)),
-      onReset: () => setPin(-1),
+      onReveal: (band) => flushSync(() => setPinState({ band, model })),
+      onReset: () => setPinState((prev) => (prev && prev.model === model ? null : prev)),
     })
-    setFind(core)
+    setFindState({ core, model })
+    setPinState((prev) => (prev && prev.model !== model ? null : prev))
     onFindRef.current?.(core)
     return () => {
       core.destroy()
-      setFind(null)
-      setPin(-1)
       onFindRef.current?.(null)
     }
-  }, [hostRef, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk, sparseMaxChunks])
+  }, [model])
 
-  const per = rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
-  const maxChunks = chunkCount(rowCount, per)
-  const activePin = pin >= 0 && pin < maxChunks ? pin : -1
+  const find = findState && findState.model === model ? findState.core : null
+  const activePin =
+    pinState && pinState.model === model && Number.isInteger(pinState.band) && pinState.band >= 0 && pinState.band < maxChunks
+      ? pinState.band
+      : -1
 
   const realBands = useMemo(() => {
     const set = new Set<number>()
-    for (const k of viewBands) if (k >= 0 && k < maxChunks) set.add(k)
+    for (const k of viewBands) if (Number.isInteger(k) && k >= 0 && k < maxChunks) set.add(k)
     if (activePin >= 0) set.add(activePin)
     return [...set].sort((a, b) => a - b)
   }, [viewBands, activePin, maxChunks])
@@ -120,9 +176,11 @@ export function BandPortals({
   rowTop?: number
   rowsPerChunk?: number
 }) {
+  const maxChunks = validateGeometry(rowCount, rowHeight, rowsPerChunk, rowTop)
   return (
     <>
       {bands.map((k) => {
+        if (!Number.isInteger(k) || k < 0 || k >= maxChunks) return null
         const [first, end] = rowsOfChunk(k, rowCount, rowsPerChunk)
         if (first >= end) return null
         if (find && k < find.chunkCount) return createPortal(render(k, first, end), find.bandHost(k), String(k))
@@ -155,6 +213,12 @@ export type UseNativeFindOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'o
  */
 export function useNativeFind(options: UseNativeFindOptions) {
   const { rowCount, rowHeight, overscan = 4 } = options
+  const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
+  validateGeometry(rowCount, rowHeight, per, 0, options.sparseMaxChunks)
+  if (!Number.isInteger(overscan) || overscan < 0) {
+    throw new RangeError('overscan must be a non-negative integer')
+  }
+
   const scrollerRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<View>({ first: 0, end: Math.min(rowCount, 40) })
@@ -184,7 +248,6 @@ export function useNativeFind(options: UseNativeFindOptions) {
     }
   }, [rowCount, rowHeight, overscan])
 
-  const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
   const viewBands = useMemo(() => bandsOfRows(view.first, view.end - 1, rowCount, per), [view.first, view.end, rowCount, per])
   const { find, realBands, pin } = useFindIndex(hostRef, { ...options, viewBands })
   return { scrollerRef, hostRef, find, realBands, pin, rowsPerChunk: per }

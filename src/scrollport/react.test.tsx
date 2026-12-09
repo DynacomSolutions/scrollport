@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { useCallback, useMemo, useRef } from 'react'
+import { Component, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BandPortals, IndexedText, NativeFindGrid, bandsOfRows, useFindIndex, useNativeFind } from './react'
 import type { NativeFind } from './core'
 
@@ -95,7 +95,7 @@ describe('NativeFindGrid', () => {
   })
 
   describe('useNativeFind', () => {
-    it('exposes pin and resets it on Escape in Chrome mode', () => {
+    it('exposes pin and resets it on Escape, Ctrl+F, and Cmd+F in full mode', () => {
       let currentPin = -1
       function CustomGrid() {
         const getRowText = useCallback((i: number) => `item${i}\tvalue`, [])
@@ -131,6 +131,68 @@ describe('NativeFindGrid', () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       })
       expect(currentPin).toBe(-1)
+
+      hit(7)
+      expect(currentPin).toBe(7)
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true }))
+      })
+      expect(currentPin).toBe(-1)
+
+      hit(6)
+      expect(currentPin).toBe(6)
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true }))
+      })
+      expect(currentPin).toBe(-1)
+    })
+
+    it('rejects invalid geometry without hanging', () => {
+      const captured: unknown[] = []
+      class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
+        state = { failed: false }
+        static getDerivedStateFromError(error: unknown) {
+          captured.push(error)
+          return { failed: true }
+        }
+        render() {
+          return this.state.failed ? null : this.props.children
+        }
+      }
+      function BadGrid({ rowsPerChunk, rowHeight, rowCount }: { rowsPerChunk: number; rowHeight: number; rowCount: number }) {
+        const getRowText = useCallback((i: number) => `item${i}`, [])
+        useNativeFind({ rowCount, rowHeight, rowsPerChunk, getRowText })
+        return null
+      }
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        render(
+          <Catch>
+            <BadGrid rowCount={10} rowHeight={20} rowsPerChunk={0} />
+          </Catch>,
+        )
+        expect(captured[0]).toBeInstanceOf(RangeError)
+        act(() => root!.unmount())
+        el.remove()
+
+        render(
+          <Catch>
+            <BadGrid rowCount={10} rowHeight={0} rowsPerChunk={10} />
+          </Catch>,
+        )
+        expect(captured[1]).toBeInstanceOf(RangeError)
+        act(() => root!.unmount())
+        el.remove()
+
+        render(
+          <Catch>
+            <BadGrid rowCount={-1} rowHeight={20} rowsPerChunk={10} />
+          </Catch>,
+        )
+        expect(captured[2]).toBeInstanceOf(RangeError)
+      } finally {
+        errSpy.mockRestore()
+      }
     })
   })
 
@@ -249,15 +311,167 @@ describe('NativeFindGrid', () => {
       expect(el.querySelectorAll('[data-row]')).toHaveLength(5)
       expect(el.querySelector('[data-row="200"]')).toBeNull()
     })
+
+    it('discards stale pin immediately on the first render of a same-length reorder', () => {
+      const seenPins: Array<{ tag: string; pin: number; bands: number[] }> = []
+      function TrackedTable({ tag, order: rows }: { tag: string; order: readonly number[] }) {
+        const host = useRef<HTMLDivElement>(null)
+        const getRowCells = useCallback(cells(rows), [rows])
+        const viewBands = useMemo(() => bandsOfRows(0, 15, rows.length, 10), [rows.length])
+        const { find, realBands, pin } = useFindIndex(host, {
+          rowCount: rows.length,
+          rowHeight: 20,
+          getRowCells,
+          rowsPerChunk: 10,
+          viewBands,
+        })
+        seenPins.push({ tag, pin, bands: [...realBands] })
+        return (
+          <div ref={host} style={{ position: 'relative' }}>
+            <BandPortals
+              find={find}
+              bands={realBands}
+              rowCount={rows.length}
+              rowHeight={20}
+              rowsPerChunk={10}
+              render={(_b, first, end) =>
+                Array.from({ length: end - first }, (_, j) => (
+                  <div key={first + j} data-row={first + j}>
+                    <span>{getRowCells(first + j)[0]}</span>
+                    <span>{getRowCells(first + j)[1]}</span>
+                  </div>
+                ))
+              }
+            />
+          </div>
+        )
+      }
+
+      const initial = order(100)
+      render(<TrackedTable tag="v1" order={initial} />)
+      hit(8)
+      expect(seenPins[seenPins.length - 1]).toEqual({ tag: 'v1', pin: 8, bands: [0, 1, 8] })
+
+      // Same-length reorder: even the very first render of v2 must see pin === -1 and no band 8.
+      seenPins.length = 0
+      const reversed = [...initial].reverse()
+      act(() => root!.render(<TrackedTable tag="v2" order={reversed} />))
+      expect(seenPins.length).toBeGreaterThan(0)
+      for (const entry of seenPins) {
+        expect(entry.pin).toBe(-1)
+        expect(entry.bands).toEqual([0, 1])
+      }
+      expect(el.querySelector('[data-row="80"]')).toBeNull()
+    })
+
+    it('rebuilds cleanly when the host element behind a ref is replaced or passed via a callback ref', () => {
+      let find: NativeFind | null = null
+      const rows = order(30)
+
+      function SwappableRefHost({ hostKey }: { hostKey: string }) {
+        const host = useRef<HTMLDivElement>(null)
+        const getRowCells = useCallback(cells(rows), [])
+        const viewBands = useMemo(() => [0], [])
+        const state = useFindIndex(host, {
+          rowCount: rows.length,
+          rowHeight: 20,
+          getRowCells,
+          rowsPerChunk: 10,
+          viewBands,
+          onFind: (f) => (find = f),
+        })
+        return (
+          <div key={hostKey} data-host={hostKey} ref={host} style={{ position: 'relative' }}>
+            <BandPortals
+              find={state.find}
+              bands={state.realBands}
+              rowCount={rows.length}
+              rowHeight={20}
+              rowsPerChunk={10}
+              render={(_b, first, end) =>
+                Array.from({ length: end - first }, (_, j) => (
+                  <div key={first + j} data-row={first + j}>
+                    <span>{getRowCells(first + j)[0]}</span>
+                    <span>{getRowCells(first + j)[1]}</span>
+                  </div>
+                ))
+              }
+            />
+          </div>
+        )
+      }
+
+      render(<SwappableRefHost hostKey="a" />)
+      expect(el.querySelector('[data-host="a"] [data-sp-chunk="2"]')).not.toBeNull()
+      const firstCore = find
+      expect(firstCore).not.toBeNull()
+
+      // Replace the host element under the same RefObject.
+      act(() => root!.render(<SwappableRefHost hostKey="b" />))
+      expect(el.querySelector('[data-host="a"]')).toBeNull()
+      expect(el.querySelector('[data-host="b"] [data-sp-chunk="2"]')).not.toBeNull()
+      expect(find).not.toBeNull()
+      expect(find).not.toBe(firstCore)
+      expect(find!.audit('id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+
+      act(() => root!.unmount())
+      el.remove()
+
+      // Also verify direct HTMLElement target populated by a callback ref.
+      function CallbackRefHost({ hostKey }: { hostKey: string }) {
+        const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null)
+        const getRowCells = useCallback(cells(rows), [])
+        const viewBands = useMemo(() => [0], [])
+        const state = useFindIndex(hostEl, {
+          rowCount: rows.length,
+          rowHeight: 20,
+          getRowCells,
+          rowsPerChunk: 10,
+          viewBands,
+          onFind: (f) => (find = f),
+        })
+        return (
+          <div key={hostKey} data-host={hostKey} ref={setHostEl} style={{ position: 'relative' }}>
+            <BandPortals
+              find={state.find}
+              bands={state.realBands}
+              rowCount={rows.length}
+              rowHeight={20}
+              rowsPerChunk={10}
+              render={(_b, first, end) =>
+                Array.from({ length: end - first }, (_, j) => (
+                  <div key={first + j} data-row={first + j}>
+                    <span>{getRowCells(first + j)[0]}</span>
+                    <span>{getRowCells(first + j)[1]}</span>
+                  </div>
+                ))
+              }
+            />
+          </div>
+        )
+      }
+
+      render(<CallbackRefHost hostKey="cb1" />)
+      expect(el.querySelector('[data-host="cb1"] [data-sp-chunk="2"]')).not.toBeNull()
+      act(() => root!.render(<CallbackRefHost hostKey="cb2" />))
+      expect(el.querySelector('[data-host="cb2"] [data-sp-chunk="2"]')).not.toBeNull()
+      expect(find!.audit('id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+    })
   })
 
   describe('bandsOfRows', () => {
-    it('lists the bands of a range of rows', () => {
+    it('lists the bands of a range of rows and guards invalid geometry without looping', () => {
       expect(bandsOfRows(0, 15, 100, 10)).toEqual([0, 1])
       expect(bandsOfRows(25, 40, 100, 10)).toEqual([2, 3, 4])
       expect(bandsOfRows(95, 300, 100, 10)).toEqual([9])
       expect(bandsOfRows(5, 2, 100, 10)).toEqual([])
       expect(bandsOfRows(0, 5, 0, 10)).toEqual([])
+      expect(bandsOfRows(Number.NaN, 10, 100, 10)).toEqual([])
+      expect(bandsOfRows(0, Number.POSITIVE_INFINITY, 100, 10)).toEqual([])
+      expect(() => bandsOfRows(1, 5, 100, 0)).toThrow(RangeError)
+      expect(() => bandsOfRows(1, 5, 100, -10)).toThrow(RangeError)
+      expect(() => bandsOfRows(1, 5, 100, Number.NaN)).toThrow(RangeError)
+      expect(() => bandsOfRows(1, 5, -1, 10)).toThrow(RangeError)
     })
   })
 
