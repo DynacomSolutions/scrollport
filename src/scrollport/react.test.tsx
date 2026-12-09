@@ -194,6 +194,74 @@ describe('NativeFindGrid', () => {
         errSpy.mockRestore()
       }
     })
+
+    it('rebinds scroll and resize listeners when the scroller element is replaced by a key change', async () => {
+      const observed: Element[] = []
+      const origRO = globalThis.ResizeObserver
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(target: Element) {
+            observed.push(target)
+          }
+          disconnect() {}
+          unobserve() {}
+        },
+      )
+      try {
+        let latestBands: readonly number[] = []
+        function SwappableScrollerGrid({ scrollerKey }: { scrollerKey: string }) {
+          const getRowText = useCallback((i: number) => `item${i}\tval`, [])
+          const f = useNativeFind({ rowCount: 200, rowHeight: 20, rowsPerChunk: 10, getRowText })
+          latestBands = f.realBands
+          return (
+            <div key={scrollerKey} data-scroller={scrollerKey} ref={f.scrollerRef} style={{ height: 200 }}>
+              <div key={scrollerKey} data-host={scrollerKey} ref={f.hostRef} style={{ position: 'relative', height: 4000 }}>
+                <BandPortals
+                  find={f.find}
+                  bands={f.realBands}
+                  rowCount={200}
+                  rowHeight={20}
+                  rowsPerChunk={f.rowsPerChunk}
+                  render={(_b, first, end) =>
+                    Array.from({ length: end - first }, (_, j) => (
+                      <div key={first + j} data-row={first + j}>
+                        <span>{`item${first + j}`}</span>
+                        <span>val</span>
+                      </div>
+                    ))
+                  }
+                />
+              </div>
+            </div>
+          )
+        }
+
+        render(<SwappableScrollerGrid scrollerKey="s1" />)
+        const scroller1 = el.querySelector<HTMLDivElement>('[data-scroller="s1"]')!
+        expect(observed).toContain(scroller1)
+
+        // Replace both keyed scroller and host while keeping the component mounted.
+        act(() => root!.render(<SwappableScrollerGrid scrollerKey="s2" />))
+        const scroller2 = el.querySelector<HTMLDivElement>('[data-scroller="s2"]')!
+        expect(scroller2).not.toBeNull()
+        expect(scroller2).not.toBe(scroller1)
+        expect(observed).toContain(scroller2)
+
+        // Scroll the replacement scroller to row 100 (scrollTop = 2000, clientHeight = 200).
+        Object.defineProperty(scroller2, 'clientHeight', { configurable: true, value: 200 })
+        act(() => {
+          scroller2.scrollTop = 2000
+          scroller2.dispatchEvent(new Event('scroll'))
+        })
+        await settle()
+
+        expect(latestBands).toContain(10)
+        expect(el.querySelector('[data-row="100"]')).not.toBeNull()
+      } finally {
+        vi.stubGlobal('ResizeObserver', origRO)
+      }
+    })
   })
 
   describe('useFindIndex (a table that draws its own rows)', () => {
@@ -457,6 +525,54 @@ describe('NativeFindGrid', () => {
       expect(el.querySelector('[data-host="cb2"] [data-sp-chunk="2"]')).not.toBeNull()
       expect(find!.audit('id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
     })
+
+    it('reattaches omitted-column hidden runs when a React key change replaces a partial row under unchanged bands', () => {
+      let find: NativeFind | null = null
+      const stableCells = [0]
+      const stableBands = [0]
+      const getRowCells = () => ['visible-col0', 'omitted-col1']
+
+      function PartialRowTable({ rowKey }: { rowKey: string }) {
+        const host = useRef<HTMLDivElement>(null)
+        const state = useFindIndex(host, {
+          rowCount: 1,
+          rowHeight: 20,
+          rowsPerChunk: 10,
+          getRowCells,
+          viewBands: stableBands,
+          realCells: stableCells,
+          onFind: (f) => (find = f),
+        })
+        return (
+          <div ref={host} style={{ position: 'relative' }}>
+            <BandPortals
+              find={state.find}
+              bands={state.realBands}
+              rowCount={1}
+              rowHeight={20}
+              rowsPerChunk={10}
+              render={() => (
+                <div key={rowKey} data-row={0}>
+                  <span data-col={0}>visible-col0</span>
+                </div>
+              )}
+            />
+          </div>
+        )
+      }
+
+      render(<PartialRowTable rowKey="r1" />)
+      const rowBefore = el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(rowBefore.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
+      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+
+      // Changing only the row key replaces the DOM element while bands and realCells stay identical.
+      act(() => root!.render(<PartialRowTable rowKey="r2" />))
+      const rowAfter = el.querySelector<HTMLElement>('[data-row="0"]')!
+      expect(rowAfter).not.toBe(rowBefore)
+      expect(rowAfter.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
+      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+    })
   })
 
   describe('bandsOfRows', () => {
@@ -472,6 +588,8 @@ describe('NativeFindGrid', () => {
       expect(() => bandsOfRows(1, 5, 100, -10)).toThrow(RangeError)
       expect(() => bandsOfRows(1, 5, 100, Number.NaN)).toThrow(RangeError)
       expect(() => bandsOfRows(1, 5, -1, 10)).toThrow(RangeError)
+      expect(() => bandsOfRows(2 ** 53, 2 ** 53, 2 ** 53 + 4, 1)).toThrow(RangeError)
+      expect(() => bandsOfRows(0, 1, 2 ** 53, 1)).toThrow(RangeError)
     })
   })
 

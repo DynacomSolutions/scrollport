@@ -38,8 +38,8 @@ function validateGeometry(rowCount: number, rowHeight: number, rowsPerChunk: num
   if (!Number.isFinite(rowTop)) {
     throw new RangeError('rowTop must be a finite number')
   }
-  if (sparseMaxChunks !== undefined && (!Number.isInteger(sparseMaxChunks) || sparseMaxChunks < 0)) {
-    throw new RangeError('sparseMaxChunks must be a non-negative integer')
+  if (sparseMaxChunks !== undefined && (!Number.isSafeInteger(sparseMaxChunks) || sparseMaxChunks < 0)) {
+    throw new RangeError('sparseMaxChunks must be a non-negative safe integer')
   }
   return maxChunks
 }
@@ -135,22 +135,38 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
 
   const find = findState && findState.model === model ? findState.core : null
   const activePin =
-    pinState && pinState.model === model && Number.isInteger(pinState.band) && pinState.band >= 0 && pinState.band < maxChunks
+    pinState && pinState.model === model && Number.isSafeInteger(pinState.band) && pinState.band >= 0 && pinState.band < maxChunks
       ? pinState.band
       : -1
 
   const realBands = useMemo(() => {
     const set = new Set<number>()
-    for (const k of viewBands) if (Number.isInteger(k) && k >= 0 && k < maxChunks) set.add(k)
+    for (const k of viewBands) if (Number.isSafeInteger(k) && k >= 0 && k < maxChunks) set.add(k)
     if (activePin >= 0) set.add(activePin)
     return [...set].sort((a, b) => a - b)
   }, [viewBands, activePin, maxChunks])
 
-  // Sync the real bands with the index in the same commit as the DOM update.
+  const lastSyncRef = useRef<{
+    find: NativeFind | null
+    realBands: readonly number[]
+    realCells: readonly number[] | null
+    activePin: number
+  } | null>(null)
+
+  // Sync the real bands with the index in the same commit as the DOM update, and resync partial rows after any redraw that replaces a `[data-row]` element.
   useLayoutEffect(() => {
+    const prev = lastSyncRef.current
+    const changed =
+      !prev ||
+      prev.find !== find ||
+      prev.realBands !== realBands ||
+      prev.realCells !== realCells ||
+      prev.activePin !== activePin
+    if (!changed && (!find || realCells == null)) return
+    lastSyncRef.current = { find, realBands, realCells, activePin }
     // The band of the last hit draws all columns: the match may lie in a column that the view does not draw.
     find?.setRealBands(realBands, realCells, activePin >= 0 ? [activePin] : [])
-  }, [find, realBands, realCells, activePin])
+  })
 
   return { find, realBands, pin: activePin }
 }
@@ -180,7 +196,7 @@ export function BandPortals({
   return (
     <>
       {bands.map((k) => {
-        if (!Number.isInteger(k) || k < 0 || k >= maxChunks) return null
+        if (!Number.isSafeInteger(k) || k < 0 || k >= maxChunks) return null
         const [first, end] = rowsOfChunk(k, rowCount, rowsPerChunk)
         if (first >= end) return null
         if (find && k < find.chunkCount) return createPortal(render(k, first, end), find.bandHost(k), String(k))
@@ -215,17 +231,22 @@ export function useNativeFind(options: UseNativeFindOptions) {
   const { rowCount, rowHeight, overscan = 4 } = options
   const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
   validateGeometry(rowCount, rowHeight, per, 0, options.sparseMaxChunks)
-  if (!Number.isInteger(overscan) || overscan < 0) {
-    throw new RangeError('overscan must be a non-negative integer')
+  if (!Number.isSafeInteger(overscan) || overscan < 0) {
+    throw new RangeError('overscan must be a non-negative safe integer')
   }
 
   const scrollerRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
+  const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const current = scrollerRef.current
+    if (current !== scrollerEl) setScrollerEl(current)
+  })
   const [view, setView] = useState<View>({ first: 0, end: Math.min(rowCount, 40) })
 
   // The rows in view, plus a few spare rows. The scroller is an external system, so this is an effect.
   useEffect(() => {
-    const scroller = scrollerRef.current
+    const scroller = scrollerEl
     if (!scroller) return
     let frame = 0
     const measure = () => {
@@ -246,7 +267,7 @@ export function useNativeFind(options: UseNativeFindOptions) {
       scroller.removeEventListener('scroll', schedule)
       resize.disconnect()
     }
-  }, [rowCount, rowHeight, overscan])
+  }, [scrollerEl, rowCount, rowHeight, overscan])
 
   const viewBands = useMemo(() => bandsOfRows(view.first, view.end - 1, rowCount, per), [view.first, view.end, rowCount, per])
   const { find, realBands, pin } = useFindIndex(hostRef, { ...options, viewBands })
