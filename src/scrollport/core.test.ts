@@ -183,6 +183,26 @@ describe('hitOfSelection and rangeOfHit (Firefox holds the hit in the selection)
     expect(third.toString()).toBe('ΟΣ')
 
     expect(rangeOfHit(row, 'ΟΣ', 3)).toBeNull()
+
+    // Searching the literal final sigma `Σ` on cells containing `ΟΣ` must also match exact non-collapsed ranges.
+    const sigma0 = rangeOfHit(row, 'Σ', 0)!
+    expect(sigma0).not.toBeNull()
+    expect(sigma0.collapsed).toBe(false)
+    expect(sigma0.toString()).toBe('Σ')
+
+    const sigma1 = rangeOfHit(row, 'Σ', 1)!
+    expect(sigma1).not.toBeNull()
+    expect(sigma1.collapsed).toBe(false)
+    expect(sigma1.toString()).toBe('Σ')
+
+    const sigma2 = rangeOfHit(row, 'Σ', 2)!
+    expect(sigma2).not.toBeNull()
+    expect(sigma2.collapsed).toBe(false)
+    expect(sigma2.toString()).toBe('Σ')
+
+    expect(rangeOfHit(row, 'Σ', 3)).toBeNull()
+    expect(rangeOfHit(row, 'ς', 0)?.toString()).toBe('Σ')
+    expect(rangeOfHit(row, 'σ', 1)?.toString()).toBe('Σ')
     row.remove()
   })
 
@@ -1107,6 +1127,35 @@ describe('createNativeFind', () => {
       expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
     })
 
+    it('excludes chunks in audit when an author stylesheet sets display:none !important on an until-found ancestor or chunk', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // An ordinary hidden="until-found" ancestor remains searchable.
+        scroller.setAttribute('hidden', 'until-found')
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // Author stylesheet setting display:none !important on that hidden="until-found" ancestor must hide matches.
+        scroller.classList.add('hide-me')
+        style.textContent = '.hide-me { display: none !important; }'
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Removing the ancestor class restores findability.
+        scroller.classList.remove('hide-me')
+        scroller.removeAttribute('hidden')
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // Author stylesheet setting display:none !important on the chunk itself must also hide matches.
+        style.textContent = '[data-sp-chunk="0"] { display: none !important; }'
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        scroller.classList.remove('hide-me')
+        scroller.removeAttribute('hidden')
+        style.remove()
+      }
+    })
+
     it('stops audit, rangeOfHit, and beforematch at nested Scrollport instance boundaries', () => {
       const outerReveal = vi.fn()
       make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['outer'], onReveal: outerReveal })
@@ -1199,6 +1248,44 @@ describe('createNativeFind', () => {
         inner.destroy()
       }
       expect(innerHost.hasAttribute('data-sp-host')).toBe(false)
+    })
+
+    it('ends the current text run at a nested data-sp-host boundary in audit and rangeOfHit', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['left right'] })
+      find.setRealBands([0])
+      const outerRow = document.createElement('div')
+      outerRow.setAttribute('data-row', '0')
+      const outerCell = document.createElement('div')
+      outerCell.append(document.createTextNode('left'))
+      const innerHost = document.createElement('div')
+      outerCell.append(innerHost)
+      outerCell.append(document.createTextNode('right'))
+      outerRow.append(outerCell)
+      find.bandHost(0).append(outerRow)
+
+      const inner = createNativeFind({
+        host: innerHost,
+        rowCount: 1,
+        rowHeight: RH,
+        rowsPerChunk: 1,
+        getRowCells: () => ['INNER'],
+      })
+      try {
+        inner.setRealBands([0])
+        const innerRow = document.createElement('div')
+        innerRow.setAttribute('data-row', '0')
+        innerRow.innerHTML = '<span>INNER</span>'
+        inner.bandHost(0).append(innerRow)
+
+        expect(find.audit('leftright')).toMatchObject({ expected: 0, findable: 0, total: 0, realMatches: 0, extra: [], other: [] })
+        expect(rangeOfHit(outerRow, 'leftright', 0)).toBeNull()
+        expect(find.audit('left')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(find.audit('right')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(rangeOfHit(outerRow, 'left', 0)?.toString()).toBe('left')
+        expect(rangeOfHit(outerRow, 'right', 0)?.toString()).toBe('right')
+      } finally {
+        inner.destroy()
+      }
     })
 
     it('does not certify matches that cross block element boundaries inside a real cell', () => {

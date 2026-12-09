@@ -207,7 +207,12 @@ export function realLine(line: string, cells: readonly number[] | null): string 
   return parts.join('\t')
 }
 
-/** Number of times `needle` (lower case) occurs in `text` (lower case), without overlap. */
+/** Fold case for matching, normalising Greek final sigma (`ς`) to medial sigma (`σ`). */
+function foldText(text: string): string {
+  return text.toLowerCase().replace(/\u03c2/g, '\u03c3')
+}
+
+/** Number of times `needle` (case-folded) occurs in `text` (case-folded), without overlap. */
 function countOf(text: string, needle: string): number {
   let c = 0
   if (!needle) return 0
@@ -216,6 +221,185 @@ function countOf(text: string, needle: string): number {
 }
 
 type StyleCache = Map<Element, CSSStyleDeclaration>
+type AuthorDisplayRule = { selectors: string[]; display: string; important: boolean; order: number }
+
+function splitSelectorList(selectorText: string): string[] {
+  const out: string[] = []
+  let depthParen = 0
+  let depthBracket = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < selectorText.length; i++) {
+    const ch = selectorText[i]
+    if (quote) {
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(') depthParen++
+    else if (ch === ')') {
+      if (depthParen > 0) depthParen--
+    } else if (ch === '[') depthBracket++
+    else if (ch === ']') {
+      if (depthBracket > 0) depthBracket--
+    } else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+      const part = selectorText.slice(start, i).trim()
+      if (part) out.push(part)
+      start = i + 1
+    }
+  }
+  const last = selectorText.slice(start).trim()
+  if (last) out.push(last)
+  return out
+}
+
+function selectorSpecificity(selector: string): [number, number, number] {
+  let s = selector.replace(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g, '""').replace(/:where\([^)]*\)/g, ' ')
+  let ids = 0
+  let classes = 0
+  let tags = 0
+  s = s.replace(/\[[^\]]*\]/g, () => {
+    classes++
+    return ' '
+  })
+  s = s.replace(/::[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
+    tags++
+    return ' '
+  })
+  s = s.replace(/#[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
+    ids++
+    return ' '
+  })
+  s = s.replace(/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
+    classes++
+    return ' '
+  })
+  s = s.replace(/:(is|not|has)\(/g, ' ')
+  s = s.replace(/:[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
+    classes++
+    return ' '
+  })
+  for (const m of s.matchAll(/\b[a-zA-Z][a-zA-Z0-9_-]*/g)) {
+    if (m[0]) tags++
+  }
+  return [ids, classes, tags]
+}
+
+function compareSpecificity(a: [number, number, number], b: [number, number, number]): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+}
+
+function mediaMatches(mediaText: string | undefined, win: Window | null): boolean {
+  const trimmed = mediaText?.trim().toLowerCase() ?? ''
+  if (!trimmed || trimmed === 'all' || trimmed === 'screen') return true
+  if (trimmed === 'print') return false
+  if (win && typeof win.matchMedia === 'function') {
+    try {
+      return win.matchMedia(trimmed).matches
+    } catch {
+      return true
+    }
+  }
+  return true
+}
+
+function collectAuthorDisplayRules(doc: Document, win: Window | null): AuthorDisplayRule[] {
+  const collected: AuthorDisplayRule[] = []
+  let order = 0
+  const walkRules = (rules: CSSRuleList | null | undefined) => {
+    if (!rules) return
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i] as CSSRule & {
+        selectorText?: string
+        style?: CSSStyleDeclaration
+        cssRules?: CSSRuleList
+        media?: MediaList
+      }
+      if (typeof rule.selectorText === 'string' && rule.style) {
+        const display = rule.style.getPropertyValue('display').trim().toLowerCase()
+        if (display) {
+          const selectors = splitSelectorList(rule.selectorText)
+          if (selectors.length > 0) {
+            collected.push({
+              selectors,
+              display,
+              important: rule.style.getPropertyPriority('display').toLowerCase() === 'important',
+              order: order++,
+            })
+          }
+        }
+      } else if (rule.cssRules) {
+        if (rule.media && !mediaMatches(rule.media.mediaText, win)) continue
+        walkRules(rule.cssRules)
+      }
+    }
+  }
+  const sheets: CSSStyleSheet[] = []
+  if (doc.styleSheets) {
+    for (let i = 0; i < doc.styleSheets.length; i++) sheets.push(doc.styleSheets[i])
+  }
+  const adopted = (doc as Document & { adoptedStyleSheets?: readonly CSSStyleSheet[] }).adoptedStyleSheets
+  if (adopted) {
+    for (const s of adopted) sheets.push(s)
+  }
+  for (const sheet of sheets) {
+    if (sheet.disabled) continue
+    if (sheet.media && !mediaMatches(sheet.media.mediaText, win)) continue
+    try {
+      walkRules(sheet.cssRules)
+    } catch {
+      // Cross-origin stylesheets deny cssRules access.
+    }
+  }
+  return collected
+}
+
+function isHiddenByAuthorDisplay(el: Element, rules: readonly AuthorDisplayRule[]): boolean {
+  const inlineStyle = (el as HTMLElement).style
+  const inlineDisplay = inlineStyle?.getPropertyValue?.('display')?.trim().toLowerCase() ?? ''
+  const inlineImportant = inlineDisplay ? inlineStyle.getPropertyPriority('display').toLowerCase() === 'important' : false
+  if (inlineDisplay && inlineImportant) return inlineDisplay === 'none'
+
+  const bestMatching = (importantOnly: boolean): { display: string; spec: [number, number, number]; order: number } | null => {
+    let best: { display: string; spec: [number, number, number]; order: number } | null = null
+    for (const rule of rules) {
+      if (rule.important !== importantOnly) continue
+      let matchedSpec: [number, number, number] | null = null
+      for (const sel of rule.selectors) {
+        let matched = false
+        try {
+          matched = el.matches(sel)
+        } catch {
+          matched = false
+        }
+        if (matched) {
+          const spec = selectorSpecificity(sel)
+          if (!matchedSpec || compareSpecificity(spec, matchedSpec) > 0) matchedSpec = spec
+        }
+      }
+      if (!matchedSpec) continue
+      if (
+        !best ||
+        compareSpecificity(matchedSpec, best.spec) > 0 ||
+        (compareSpecificity(matchedSpec, best.spec) === 0 && rule.order > best.order)
+      ) {
+        best = { display: rule.display, spec: matchedSpec, order: rule.order }
+      }
+    }
+    return best
+  }
+
+  const bestImportant = bestMatching(true)
+  if (bestImportant) return bestImportant.display === 'none'
+  if (inlineDisplay) return inlineDisplay === 'none'
+  const bestNormal = bestMatching(false)
+  if (bestNormal) return bestNormal.display === 'none'
+  return false
+}
 
 function computedStyleOf(el: Element, win: Window | null, cache?: StyleCache): CSSStyleDeclaration | null {
   if (!win) return null
@@ -292,7 +476,14 @@ function collectSearchableRuns(root: Element, win: Window | null, cache?: StyleC
         }
       } else if (child.nodeType === 1) {
         const el = child as Element
-        if (el.hasAttribute(ROOT_HOST_ATTR) || isSubtreeSkipped(el, win, false, cache)) continue
+        if (el.hasAttribute(ROOT_HOST_ATTR)) {
+          flush()
+          continue
+        }
+        if (isSubtreeSkipped(el, win, false, cache)) {
+          if (el.hasAttribute(CHUNK_ATTR) || isBlockBoundary(el, win, cache)) flush()
+          continue
+        }
         if (isBlockBoundary(el, win, cache)) {
           flush()
           if (el.tagName !== 'BR') visit(el)
@@ -330,7 +521,7 @@ function foldRun(nodes: readonly Text[]): { text: string; starts: SourcePoint[];
       i += step
     }
   }
-  const whole = raw.toLowerCase()
+  const whole = foldText(raw)
   if (whole.length === starts.length) {
     return { text: whole, starts, ends }
   }
@@ -346,7 +537,7 @@ function foldRun(nodes: readonly Text[]): { text: string; starts: SourcePoint[];
       const cp = src.codePointAt(i)!
       const step = cp > 0xffff ? 2 : 1
       prefix += src.slice(i, i + step)
-      const nextLen = prefix.toLowerCase().length
+      const nextLen = foldText(prefix).length
       const delta = Math.max(0, nextLen - prevLen)
       for (let j = 0; j < delta; j++) {
         fbStarts.push({ node, offset: i })
@@ -373,17 +564,17 @@ export function hitOfSelection(
   colStart = 0,
 ): SelectedHit | null {
   if (range.collapsed || range.startContainer !== range.endContainer || range.startContainer.nodeType !== 3) return null
-  const query = chunkText.slice(range.startOffset, range.endOffset).toLowerCase()
+  const query = foldText(chunkText.slice(range.startOffset, range.endOffset))
   if (!query || /[\t\n]/.test(query)) return null
   const row = rowAtOffset(chunkText, range.startOffset, firstRow)
   const lineStart = chunkText.lastIndexOf('\n', range.startOffset - 1) + 1
   const lineEnd = chunkText.indexOf('\n', lineStart)
   const chunkLine = chunkText.slice(lineStart, lineEnd < 0 ? undefined : lineEnd)
-  const before = chunkText.slice(lineStart, range.startOffset).toLowerCase().split('\t')
+  const before = foldText(chunkText.slice(lineStart, range.startOffset)).split('\t')
   const relCol = before.length - 1
   const absCol = colStart + relCol
   // Count prior matches against the full row text so already-rendered columns are not skipped on partial-column bands.
-  const fullCells = (fullRowText ?? chunkLine).toLowerCase().split('\t')
+  const fullCells = foldText(fullRowText ?? chunkLine).split('\t')
   let nth = 0
   for (let c = 0; c < absCol; c++) nth += countOf(fullCells[c] ?? '', query)
   nth += countOf(before[relCol] ?? '', query)
@@ -391,12 +582,12 @@ export function hitOfSelection(
 }
 
 /**
- * The range of the `nth` match (from 0) of `query` (lower case) in the visible text of a real row, cell by cell
+ * The range of the `nth` match (from 0) of `query` (case-folded) in the visible text of a real row, cell by cell
  * (the direct children of the row), in DOM order. Skips hidden, inert, and index descendants, does not join text
  * across block boundaries, and tracks exact UTF-16 source offsets during case folding.
  */
 export function rangeOfHit(rowEl: Element, query: string, nth: number): Range | null {
-  const q = query.toLowerCase()
+  const q = foldText(query)
   if (!q || !Number.isSafeInteger(nth) || nth < 0) return null
   const doc = rowEl.ownerDocument
   const win = doc.defaultView
@@ -616,6 +807,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   const revealed = new Set<HTMLElement>() // chunks that the browser showed: hide them again on the next frame
   const hostBeforeChunk = new Set<number>() // bands revealed on a backward jump: place bandHost before chunk
   const hosts = new Map<number, HTMLElement>()
+  const bandObservers = new Map<number, MutationObserver>()
   const rowChunks = new Map<number, Map<number, RowChunkEntry>>() // per-row ordered hidden runs for partial bands
   const rowChunkMeta = new Map<HTMLElement, RowChunkMeta>()
   let hideFrame = 0
@@ -726,6 +918,36 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       if (k > maxReal) return false
     }
     return false
+  }
+
+  function unobserveBand(k: number) {
+    const obs = bandObservers.get(k)
+    if (obs) {
+      obs.disconnect()
+      bandObservers.delete(k)
+    }
+  }
+
+  function observePartialBand(k: number) {
+    const ObserverCtor = (win as Window & typeof globalThis).MutationObserver
+    if (typeof ObserverCtor !== 'function') return
+    const h = hosts.get(k)
+    if (!h) {
+      unobserveBand(k)
+      return
+    }
+    if (bandObservers.has(k)) return
+    const obs = new ObserverCtor(() => {
+      if (destroyed) return
+      const cells = real.get(k)
+      if (cells === undefined || cells === null) {
+        unobserveBand(k)
+        return
+      }
+      if (needsPartialResync(k)) syncBandText(k)
+    })
+    obs.observe(h, { childList: true })
+    bandObservers.set(k, obs)
   }
 
   function clearRowChunks(k: number) {
@@ -921,8 +1143,11 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         if (mode === 'sparse') attachChunk(k)
         placeHost(k)
         syncBandText(k)
+        if (next.get(k) !== null) observePartialBand(k)
+        else unobserveBand(k)
       } else {
         // Restore hidden="until-found" synchronously so a same-frame jump back to this band still fires beforematch.
+        unobserveBand(k)
         hostBeforeChunk.delete(k)
         clearRowChunks(k)
         const d = chunks[k]
@@ -949,8 +1174,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       }
       return
     }
-    lower ??= lines.map((l) => l.toLowerCase())
-    const set = chunksOfQuery(lower, q, per, sparseMax)
+    lower ??= lines.map((l) => foldText(l))
+    const set = chunksOfQuery(lower, foldText(q), per, sparseMax)
     mode = set && set.size ? 'sparse' : 'full'
     keep = set ?? new Set()
     reconcile()
@@ -1063,7 +1288,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       if (destroyed) return
     }
     if (!doc.hasFocus()) {
-      const q = text.toLowerCase()
+      const q = foldText(text)
       if (q !== query) {
         query = q
         setQuery(q)
@@ -1088,13 +1313,13 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   win.addEventListener('keydown', onKey, true)
 
   function audit(q: string): NativeFindAudit {
-    q = q.toLowerCase()
+    q = foldText(q)
     const occurrences = (text: string): number => countOf(text, q)
     const expected = new Map<number, number>()
     let expectedOccurrences = 0
     for (let i = 0; i < rowCount; i++) {
       let c = 0
-      for (const cell of cellsOf(i)) c += occurrences(cell.toLowerCase())
+      for (const cell of cellsOf(i)) c += occurrences(foldText(cell))
       if (c) {
         expected.set(i, c)
         expectedOccurrences += c
@@ -1107,13 +1332,18 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     let realMatches = 0
 
     const styleCache: StyleCache = new Map()
+    const authorDisplayRules = collectAuthorDisplayRules(doc, win)
+    const cssApi = (win as (Window & typeof globalThis) | null)?.CSS
+    const uaSupportsUntilFound = Boolean(cssApi?.supports?.('content-visibility', 'hidden'))
 
     const isDisplayNone = (cur: Element): boolean => {
-      // jsdom's default UA stylesheet applies `display: none` to `[hidden="until-found"]`; check explicit inline display on until-found elements.
+      const computedDisplay = computedStyleOf(cur, win, styleCache)?.display
+      if (computedDisplay !== 'none') return false
       if (cur.getAttribute('hidden') === 'until-found') {
-        return (cur as HTMLElement).style?.display === 'none'
+        if (uaSupportsUntilFound) return true
+        return isHiddenByAuthorDisplay(cur, authorDisplayRules)
       }
-      return computedStyleOf(cur, win, styleCache)?.display === 'none'
+      return true
     }
 
     const hostHidden = (() => {
@@ -1165,14 +1395,15 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
 
       const ck = ownedChunkOf(el)
       if (ck) {
-        const text = (n as Text).data.toLowerCase()
+        const rawText = (n as Text).data
+        const text = rawText.toLowerCase()
         const meta = rowChunkMeta.get(ck)
         if (meta) {
           const row = meta.row
           const want =
             row < rowCount ? lines[row].split('\t').slice(meta.colStart, meta.colEnd + 1).join('\t').toLowerCase() : ''
           if (text !== want && corrupt.length < 5) corrupt.push(row)
-          for (const cell of text.split('\t')) {
+          for (const cell of foldText(rawText).split('\t')) {
             const c = occurrences(cell)
             if (c) {
               total += c
@@ -1184,12 +1415,13 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         const k = Number(ck.getAttribute(CHUNK_ATTR))
         const base = k * per
         const ls = text.split('\n')
+        const foldedLs = foldText(rawText).split('\n')
         const useRowChunks = rowChunks.has(k)
         for (let j = 0; j < ls.length; j++) {
           const row = base + j
           const want = useRowChunks ? '' : row < rowCount ? lineNow(row).toLowerCase() : ''
           if (ls[j] !== want && corrupt.length < 5) corrupt.push(row)
-          for (const cell of ls[j].split('\t')) {
+          for (const cell of foldedLs[j].split('\t')) {
             const c = occurrences(cell)
             if (c) {
               total += c
@@ -1207,7 +1439,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         let cell: Element = el
         while (cell.parentElement && cell.parentElement !== rowEl) cell = cell.parentElement
         if (cell === rowEl) {
-          const c = occurrences((n as Text).data.toLowerCase())
+          const c = occurrences(foldText((n as Text).data))
           if (c) {
             const row = Number(rowEl.getAttribute('data-row'))
             total += c
@@ -1222,7 +1454,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         const row = Number(rowEl.getAttribute('data-row'))
         const runs = collectSearchableRuns(cell, win, styleCache)
         for (const runNodes of runs) {
-          const runText = runNodes.map((t) => t.data).join('').toLowerCase()
+          const runText = foldText(runNodes.map((t) => t.data).join(''))
           const c = occurrences(runText)
           if (c) {
             total += c
@@ -1233,7 +1465,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         continue
       }
 
-      const text = (n as Text).data.toLowerCase()
+      const text = foldText((n as Text).data)
       const c = occurrences(text)
       if (!c) continue
       total += c
@@ -1285,6 +1517,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       win.removeEventListener('keydown', onKey, true)
       win.cancelAnimationFrame(hideFrame)
       hideFrame = 0
+      for (const k of [...bandObservers.keys()]) unobserveBand(k)
       for (const k of [...rowChunks.keys()]) clearRowChunks(k)
       rowChunkMeta.clear()
       for (const c of chunks) c.remove()
