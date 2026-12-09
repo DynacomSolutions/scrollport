@@ -16,7 +16,7 @@
  * exposed), Scrollport moves the selection onto the same match in the real cell and scrolls it into view.
  */
 
-export const DEFAULT_ROWS_PER_CHUNK = 10
+export const DEFAULT_ROWS_PER_CHUNK = 64
 /** Full attachment is the default so a new query in an open find bar always sees every band. Set a positive integer to opt in to sparse mode. */
 export const DEFAULT_SPARSE_MAX_CHUNKS = 0
 
@@ -211,9 +211,22 @@ function countOf(text: string, needle: string): number {
   return c
 }
 
-function isBlockBoundary(el: Element, win: Window | null): boolean {
+type StyleCache = Map<Element, CSSStyleDeclaration>
+
+function computedStyleOf(el: Element, win: Window | null, cache?: StyleCache): CSSStyleDeclaration | null {
+  if (!win) return null
+  if (!cache) return win.getComputedStyle(el)
+  let style = cache.get(el)
+  if (!style) {
+    style = win.getComputedStyle(el)
+    cache.set(el, style)
+  }
+  return style
+}
+
+function isBlockBoundary(el: Element, win: Window | null, cache?: StyleCache): boolean {
   if (el.tagName === 'BR') return true
-  const display = win?.getComputedStyle(el).display
+  const display = computedStyleOf(el, win, cache)?.display
   if (!display) return false
   return (
     display === 'block' ||
@@ -231,26 +244,25 @@ function isBlockBoundary(el: Element, win: Window | null): boolean {
   )
 }
 
-function isSubtreeSkipped(el: Element, win: Window | null, allowUntilFound: boolean): boolean {
+function isSubtreeSkipped(el: Element, win: Window | null, allowUntilFound: boolean, cache?: StyleCache): boolean {
   if (SKIP_TAGS.has(el.tagName)) return true
   if (el.hasAttribute(CHUNK_ATTR) || el.hasAttribute('inert')) return true
   if (el.hasAttribute('hidden')) {
     if (!allowUntilFound || el.getAttribute('hidden') !== 'until-found') return true
   }
-  if (win && win.getComputedStyle(el).display === 'none') return true
+  if (computedStyleOf(el, win, cache)?.display === 'none') return true
   return false
 }
 
-function isTextHiddenByVisibility(parent: Element, win: Window | null): boolean {
-  if (!win) return false
-  const vis = win.getComputedStyle(parent).visibility
+function isTextHiddenByVisibility(parent: Element, win: Window | null, cache?: StyleCache): boolean {
+  const vis = computedStyleOf(parent, win, cache)?.visibility
   return vis === 'hidden' || vis === 'collapse'
 }
 
-function hasHiddenAncestor(el: Element, stopAt: Element | null, win: Window | null): boolean {
+function hasHiddenAncestor(el: Element, stopAt: Element | null, win: Window | null, cache?: StyleCache): boolean {
   let cur: Element | null = el
   while (cur) {
-    if (isSubtreeSkipped(cur, win, false)) return true
+    if (isSubtreeSkipped(cur, win, false, cache)) return true
     if (cur === stopAt) break
     cur = cur.parentElement
   }
@@ -258,7 +270,7 @@ function hasHiddenAncestor(el: Element, stopAt: Element | null, win: Window | nu
 }
 
 /** Collect visible text nodes inside `root`, split into separate runs at block-element and `<br>` boundaries. */
-function collectSearchableRuns(root: Element, win: Window | null): Text[][] {
+function collectSearchableRuns(root: Element, win: Window | null, cache?: StyleCache): Text[][] {
   const runs: Text[][] = []
   let current: Text[] = []
   const flush = () => {
@@ -271,13 +283,13 @@ function collectSearchableRuns(root: Element, win: Window | null): Text[][] {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === 3) {
         const t = child as Text
-        if (t.data.length > 0 && !isTextHiddenByVisibility(node, win)) {
+        if (t.data.length > 0 && !isTextHiddenByVisibility(node, win, cache)) {
           current.push(t)
         }
       } else if (child.nodeType === 1) {
         const el = child as Element
-        if (isSubtreeSkipped(el, win, false)) continue
-        if (isBlockBoundary(el, win)) {
+        if (isSubtreeSkipped(el, win, false, cache)) continue
+        if (isBlockBoundary(el, win, cache)) {
           flush()
           if (el.tagName !== 'BR') visit(el)
           flush()
@@ -1054,12 +1066,14 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     let total = 0
     let realMatches = 0
 
+    const styleCache: StyleCache = new Map()
+
     const hostHidden = (() => {
       let cur: Element | null = host
       while (cur) {
         if (SKIP_TAGS.has(cur.tagName) || cur.hasAttribute('inert')) return true
         if (cur.hasAttribute('hidden') && cur.getAttribute('hidden') !== 'until-found') return true
-        if (win.getComputedStyle(cur).display === 'none') return true
+        if (computedStyleOf(cur, win, styleCache)?.display === 'none') return true
         cur = cur.parentElement
       }
       return false
@@ -1082,7 +1096,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
           SKIP_TAGS.has(cur.tagName) ||
           cur.hasAttribute('inert') ||
           (cur.hasAttribute('hidden') && cur.getAttribute('hidden') !== 'until-found') ||
-          win.getComputedStyle(cur).display === 'none'
+          computedStyleOf(cur, win, styleCache)?.display === 'none'
         ) {
           hidden = true
           break
@@ -1140,7 +1154,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       }
 
       if (el.closest(`[${CHUNK_ATTR}]`)) continue
-      if (isHiddenFromHost(el) || isTextHiddenByVisibility(el, win)) continue
+      if (isHiddenFromHost(el) || isTextHiddenByVisibility(el, win, styleCache)) continue
 
       const rowEl = ownedRowOf(el)
       if (rowEl) {
@@ -1158,9 +1172,9 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         }
         if (visitedCells.has(cell)) continue
         visitedCells.add(cell)
-        if (isSubtreeSkipped(cell, win, false)) continue
+        if (isSubtreeSkipped(cell, win, false, styleCache)) continue
         const row = Number(rowEl.getAttribute('data-row'))
-        const runs = collectSearchableRuns(cell, win)
+        const runs = collectSearchableRuns(cell, win, styleCache)
         for (const runNodes of runs) {
           const runText = runNodes.map((t) => t.data).join('').toLowerCase()
           const c = occurrences(runText)
