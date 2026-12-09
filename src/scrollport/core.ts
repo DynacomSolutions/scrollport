@@ -257,34 +257,262 @@ function splitSelectorList(selectorText: string): string[] {
   return out
 }
 
+function readBalancedParen(src: string, openIndex: number): { content: string; endIndex: number } {
+  let depthParen = 1
+  let depthBracket = 0
+  let quote = ''
+  let i = openIndex + 1
+  while (i < src.length && depthParen > 0) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = ''
+      i++
+      continue
+    }
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 2 : src.length
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '[') depthBracket++
+    else if (ch === ']' && depthBracket > 0) depthBracket--
+    else if (depthBracket === 0) {
+      if (ch === '(') depthParen++
+      else if (ch === ')') depthParen--
+    }
+    i++
+  }
+  const contentEnd = depthParen === 0 ? i - 1 : i
+  return { content: src.slice(openIndex + 1, contentEnd), endIndex: i }
+}
+
+function readBalancedBracket(src: string, openIndex: number): number {
+  let depthBracket = 1
+  let quote = ''
+  let i = openIndex + 1
+  while (i < src.length && depthBracket > 0) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = ''
+      i++
+      continue
+    }
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 2 : src.length
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '[') depthBracket++
+    else if (ch === ']') depthBracket--
+    i++
+  }
+  return i
+}
+
+function isIdentChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 45 ||
+    code === 95 ||
+    code >= 0x80
+  )
+}
+
+function readIdent(src: string, start: number): { ident: string; endIndex: number } {
+  let i = start
+  let ident = ''
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\\' && i + 1 < src.length) {
+      ident += src.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (isIdentChar(ch)) {
+      ident += ch
+      i++
+      continue
+    }
+    break
+  }
+  return { ident, endIndex: i }
+}
+
+function extractNthOfSelector(arg: string): string | null {
+  let depthParen = 0
+  let depthBracket = 0
+  let quote = ''
+  for (let i = 0; i < arg.length; i++) {
+    const ch = arg[i]
+    if (quote) {
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(') depthParen++
+    else if (ch === ')' && depthParen > 0) depthParen--
+    else if (ch === '[') depthBracket++
+    else if (ch === ']' && depthBracket > 0) depthBracket--
+    else if (depthParen === 0 && depthBracket === 0) {
+      const prev = i === 0 ? ' ' : arg[i - 1]
+      const next = i + 2 < arg.length ? arg[i + 2] : ''
+      if (/\s/.test(prev) && (ch === 'o' || ch === 'O') && (arg[i + 1] === 'f' || arg[i + 1] === 'F') && /\s/.test(next)) {
+        return arg.slice(i + 2).trim()
+      }
+    }
+  }
+  return null
+}
+
+function maxSelectorListSpecificity(selectorList: string): [number, number, number] {
+  let best: [number, number, number] = [0, 0, 0]
+  for (const part of splitSelectorList(selectorList)) {
+    const spec = selectorSpecificity(part)
+    if (compareSpecificity(spec, best) > 0) best = spec
+  }
+  return best
+}
+
 function selectorSpecificity(selector: string): [number, number, number] {
-  let s = selector.replace(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g, '""').replace(/:where\([^)]*\)/g, ' ')
   let ids = 0
   let classes = 0
   let tags = 0
-  s = s.replace(/\[[^\]]*\]/g, () => {
-    classes++
-    return ' '
-  })
-  s = s.replace(/::[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    tags++
-    return ' '
-  })
-  s = s.replace(/#[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    ids++
-    return ' '
-  })
-  s = s.replace(/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    classes++
-    return ' '
-  })
-  s = s.replace(/:(is|not|has)\(/g, ' ')
-  s = s.replace(/:[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    classes++
-    return ' '
-  })
-  for (const m of s.matchAll(/\b[a-zA-Z][a-zA-Z0-9_-]*/g)) {
-    if (m[0]) tags++
+  let i = 0
+  while (i < selector.length) {
+    const ch = selector[i]
+    if (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~' || ch === ',' || ch === '*' || ch === '|') {
+      i++
+      continue
+    }
+    if (ch === '/' && selector[i + 1] === '*') {
+      const end = selector.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 2 : selector.length
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < selector.length) {
+        if (selector[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (selector[i] === q) {
+          i++
+          break
+        }
+        i++
+      }
+      continue
+    }
+    if (ch === '[') {
+      classes++
+      i = readBalancedBracket(selector, i)
+      continue
+    }
+    if (ch === '#') {
+      const { ident, endIndex } = readIdent(selector, i + 1)
+      if (ident) ids++
+      i = endIndex > i + 1 ? endIndex : i + 1
+      continue
+    }
+    if (ch === '.') {
+      const { ident, endIndex } = readIdent(selector, i + 1)
+      if (ident) classes++
+      i = endIndex > i + 1 ? endIndex : i + 1
+      continue
+    }
+    if (ch === ':') {
+      const isDoubleColon = selector[i + 1] === ':'
+      const nameStart = isDoubleColon ? i + 2 : i + 1
+      const { ident, endIndex } = readIdent(selector, nameStart)
+      const name = ident.toLowerCase()
+      i = endIndex > nameStart ? endIndex : nameStart
+      if (isDoubleColon) {
+        if (name) tags++
+        if (selector[i] === '(') {
+          const group = readBalancedParen(selector, i)
+          i = group.endIndex
+          if (name === 'slotted') {
+            const [a, b, c] = maxSelectorListSpecificity(group.content)
+            ids += a
+            classes += b
+            tags += c
+          }
+        }
+        continue
+      }
+      if (selector[i] === '(') {
+        const group = readBalancedParen(selector, i)
+        i = group.endIndex
+        if (name === 'where') {
+          // :where(...) always contributes (0, 0, 0).
+        } else if (name === 'is' || name === 'not' || name === 'has' || name === '-webkit-any' || name === '-moz-any') {
+          const [a, b, c] = maxSelectorListSpecificity(group.content)
+          ids += a
+          classes += b
+          tags += c
+        } else if (name === 'nth-child' || name === 'nth-last-child') {
+          classes++
+          const ofSelector = extractNthOfSelector(group.content)
+          if (ofSelector) {
+            const [a, b, c] = maxSelectorListSpecificity(ofSelector)
+            ids += a
+            classes += b
+            tags += c
+          }
+        } else if (name) {
+          classes++
+        }
+        continue
+      }
+      if (name === 'before' || name === 'after' || name === 'first-line' || name === 'first-letter') {
+        tags++
+      } else if (name) {
+        classes++
+      }
+      continue
+    }
+    if (ch === '\\' || isIdentChar(ch)) {
+      const { ident, endIndex } = readIdent(selector, i)
+      i = endIndex > i ? endIndex : i + 1
+      if (selector[i] === '|') {
+        i++
+        continue
+      }
+      if (ident && !/^\d/.test(ident)) tags++
+      continue
+    }
+    i++
   }
   return [ids, classes, tags]
 }
@@ -1337,13 +1565,10 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     const uaSupportsUntilFound = Boolean(cssApi?.supports?.('content-visibility', 'hidden'))
 
     const isDisplayNone = (cur: Element): boolean => {
-      const computedDisplay = computedStyleOf(cur, win, styleCache)?.display
-      if (computedDisplay !== 'none') return false
-      if (cur.getAttribute('hidden') === 'until-found') {
-        if (uaSupportsUntilFound) return true
+      if (cur.getAttribute('hidden') === 'until-found' && !uaSupportsUntilFound) {
         return isHiddenByAuthorDisplay(cur, authorDisplayRules)
       }
-      return true
+      return computedStyleOf(cur, win, styleCache)?.display === 'none'
     }
 
     const hostHidden = (() => {

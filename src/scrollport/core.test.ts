@@ -1156,6 +1156,68 @@ describe('createNativeFind', () => {
       }
     })
 
+    it('calculates CSS specificity for :is(), :not(), :has(), and :where() using maximum single-argument specificity', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      const chunkEl = chunk(0)!
+      chunkEl.classList.add('a', 'b')
+      chunkEl.id = 'chunk-spec-test'
+      const style = document.createElement('style')
+      document.head.append(style)
+      try {
+        // :is(.a, .b, .c) has specificity (0, 1, 0), so .a.b (0, 2, 0) wins and hides the chunk.
+        style.textContent = `
+          :is(.a, .b, .c) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // Reversed source order: .a.b still beats :is(.a, .b, .c) by specificity.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :is(.a, .b, .c) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :not(.x, .y, .z) has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins and hides the chunk.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :not(.x, .y, .z) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :where(...) always has specificity (0, 0, 0), even with nested parentheses and IDs.
+        style.textContent = `
+          div { display: none !important; }
+          :where(#chunk-spec-test, :is(.a, .b.c)) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+
+        // :is(.a, .a.b) takes the maximum argument specificity (0, 2, 0) and beats an earlier .a.b rule by source order.
+        style.textContent = `
+          .a.b { display: none !important; }
+          :is(.a, .a.b) { display: block !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+        // :has(.x, .y, .z) on an until-found ancestor has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
+        scroller.setAttribute('hidden', 'until-found')
+        scroller.classList.add('a', 'b')
+        host.classList.add('x')
+        style.textContent = `
+          :has(.x, .y, .z) { display: block !important; }
+          .a.b { display: none !important; }
+        `
+        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      } finally {
+        scroller.removeAttribute('hidden')
+        scroller.classList.remove('a', 'b')
+        host.classList.remove('x')
+        chunkEl.classList.remove('a', 'b')
+        chunkEl.removeAttribute('id')
+        style.remove()
+      }
+    })
+
     it('stops audit, rangeOfHit, and beforematch at nested Scrollport instance boundaries', () => {
       const outerReveal = vi.fn()
       make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['outer'], onReveal: outerReveal })
