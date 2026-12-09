@@ -87,6 +87,10 @@ describe('chunksOfQuery', () => {
     expect(() => rowsOfChunk(-1, 10, 5)).toThrow(RangeError)
     expect(() => rowsOfChunk(0, 10, 0)).toThrow(RangeError)
     expect(() => chunksOfQuery(lines, 'needle', 0, 10)).toThrow(RangeError)
+    expect(() => chunkCount(2 ** 53, 1)).toThrow(RangeError)
+    expect(() => chunkCount(10, 2 ** 53)).toThrow(RangeError)
+    expect(() => chunkOfRow(2 ** 53, 1)).toThrow(RangeError)
+    expect(() => rowsOfChunk(2 ** 53, 10, 1)).toThrow(RangeError)
   })
 })
 
@@ -155,6 +159,30 @@ describe('hitOfSelection and rangeOfHit (Firefox holds the hit in the selection)
     expect(hitAfterEmoji).not.toBeNull()
     expect(hitAfterEmoji.toString()).toBe('foo')
 
+    row.remove()
+  })
+
+  it('recovers exact ranges for Greek final sigma across single and split text nodes', () => {
+    const row = document.createElement('div')
+    row.innerHTML = '<div><span>ΟΣ</span></div><div><span>Ο</span><span>Σ</span></div><div><span>\u0130ΟΣ</span></div>'
+    document.body.append(row)
+
+    const first = rangeOfHit(row, 'ΟΣ', 0)!
+    expect(first).not.toBeNull()
+    expect(first.collapsed).toBe(false)
+    expect(first.toString()).toBe('ΟΣ')
+
+    const second = rangeOfHit(row, 'ΟΣ', 1)!
+    expect(second).not.toBeNull()
+    expect(second.collapsed).toBe(false)
+    expect(second.toString()).toBe('ΟΣ')
+
+    const third = rangeOfHit(row, 'ΟΣ', 2)!
+    expect(third).not.toBeNull()
+    expect(third.collapsed).toBe(false)
+    expect(third.toString()).toBe('ΟΣ')
+
+    expect(rangeOfHit(row, 'ΟΣ', 3)).toBeNull()
     row.remove()
   })
 
@@ -1050,6 +1078,127 @@ describe('createNativeFind', () => {
       expect(dispAudit.total).toBe(0)
       expect(dispAudit.realMatches).toBe(0)
       expect(dispAudit.missing).toEqual([2])
+    })
+
+    it('reports zero visible matches in audit when host or an ancestor is hidden via display:none, visibility:hidden, or hidden', () => {
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+
+      host.style.display = 'none'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      host.style.display = ''
+
+      scroller.style.display = 'none'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.style.display = ''
+
+      host.style.visibility = 'hidden'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      host.style.visibility = ''
+
+      scroller.style.visibility = 'hidden'
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.style.visibility = ''
+
+      scroller.hidden = true
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      scroller.hidden = false
+
+      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+    })
+
+    it('stops audit, rangeOfHit, and beforematch at nested Scrollport instance boundaries', () => {
+      const outerReveal = vi.fn()
+      make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['outer'], onReveal: outerReveal })
+      find.setRealBands([0])
+      const outerRow = document.createElement('div')
+      outerRow.setAttribute('data-row', '0')
+      const outerCell = document.createElement('div')
+      outerCell.append(document.createTextNode('outer'))
+      const innerHost = document.createElement('div')
+      outerCell.append(innerHost)
+      outerRow.append(outerCell)
+      find.bandHost(0).append(outerRow)
+
+      const innerReveal = vi.fn()
+      const inner = createNativeFind({
+        host: innerHost,
+        rowCount: 1,
+        rowHeight: RH,
+        rowsPerChunk: 1,
+        getRowCells: () => ['inner'],
+        onReveal: innerReveal,
+      })
+      try {
+        expect(host.hasAttribute('data-sp-host')).toBe(true)
+        expect(innerHost.hasAttribute('data-sp-host')).toBe(true)
+
+        // Outer audit must not count matches from the nested instance's chunks or real rows.
+        expect(find.audit('inner')).toMatchObject({
+          expected: 0,
+          expectedOccurrences: 0,
+          findable: 0,
+          total: 0,
+          realMatches: 0,
+          missing: [],
+          duplicates: [],
+          extra: [],
+          other: [],
+        })
+        expect(find.audit('outer')).toMatchObject({
+          expected: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+        expect(inner.audit('inner')).toMatchObject({
+          expected: 1,
+          total: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+
+        // Also test when the nested instance renders real rows inside the outer real cell.
+        inner.setRealBands([0])
+        const innerRow = document.createElement('div')
+        innerRow.setAttribute('data-row', '0')
+        innerRow.innerHTML = '<span>inner</span>'
+        inner.bandHost(0).append(innerRow)
+
+        expect(find.audit('inner')).toMatchObject({
+          expected: 0,
+          total: 0,
+          realMatches: 0,
+          extra: [],
+          other: [],
+        })
+        expect(inner.audit('inner')).toMatchObject({
+          expected: 1,
+          total: 1,
+          realMatches: 1,
+          missing: [],
+          duplicates: [],
+          other: [],
+        })
+
+        // Outer rangeOfHit must not descend into the nested Scrollport host.
+        expect(rangeOfHit(outerRow, 'inner', 0)).toBeNull()
+        expect(rangeOfHit(outerRow, 'outer', 0)?.toString()).toBe('outer')
+
+        // A beforematch bubbling from the inner instance must not trigger the outer instance.
+        inner.setRealBands([])
+        const innerChunk = innerHost.querySelector<HTMLElement>('[data-sp-chunk="0"]')!
+        innerChunk.removeAttribute('hidden')
+        innerChunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
+        expect(innerReveal).toHaveBeenCalledTimes(1)
+        expect(outerReveal).not.toHaveBeenCalled()
+      } finally {
+        inner.destroy()
+      }
+      expect(innerHost.hasAttribute('data-sp-host')).toBe(false)
     })
 
     it('does not certify matches that cross block element boundaries inside a real cell', () => {

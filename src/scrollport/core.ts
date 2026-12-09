@@ -42,7 +42,7 @@ export type NativeFindBase = {
   rowHeight: number
   /** Distance in px from the top of the host to the top of row 0 (for example a sticky header above the rows). Default 0. */
   rowTop?: number
-  /** Rows per band and per index chunk. Default 10. */
+  /** Rows per band and per index chunk. Default 64. */
   rowsPerChunk?: number
   /** Most chunks that a query may touch to switch to sparse mode (Firefox). Default 0 (disabled, full attachment). */
   sparseMaxChunks?: number
@@ -113,14 +113,14 @@ export type NativeFind = {
 }
 
 function assertRowCount(rowCount: number) {
-  if (!Number.isInteger(rowCount) || rowCount < 0) {
-    throw new RangeError('rowCount must be a non-negative integer')
+  if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
+    throw new RangeError('rowCount must be a non-negative safe integer')
   }
 }
 
 function assertRowsPerChunk(rowsPerChunk: number) {
-  if (!Number.isInteger(rowsPerChunk) || rowsPerChunk <= 0) {
-    throw new RangeError('rowsPerChunk must be a positive integer')
+  if (!Number.isSafeInteger(rowsPerChunk) || rowsPerChunk <= 0) {
+    throw new RangeError('rowsPerChunk must be a positive safe integer')
   }
 }
 
@@ -145,14 +145,16 @@ export const chunkCount = (rowCount: number, rowsPerChunk: number): number => {
 
 /** Index of the chunk (band) that holds `row`. */
 export const chunkOfRow = (row: number, rowsPerChunk: number): number => {
-  if (!Number.isFinite(row) || row < 0) throw new RangeError('row must be a non-negative finite number')
+  if (!Number.isFinite(row) || row < 0 || row > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError('row must be a non-negative safe finite number')
+  }
   assertRowsPerChunk(rowsPerChunk)
   return Math.floor(row / rowsPerChunk)
 }
 
 /** First row of a chunk and the row after its last row. */
 export const rowsOfChunk = (chunk: number, rowCount: number, rowsPerChunk: number): [first: number, end: number] => {
-  if (!Number.isInteger(chunk) || chunk < 0) throw new RangeError('chunk must be a non-negative integer')
+  if (!Number.isSafeInteger(chunk) || chunk < 0) throw new RangeError('chunk must be a non-negative safe integer')
   assertRowCount(rowCount)
   assertRowsPerChunk(rowsPerChunk)
   return [chunk * rowsPerChunk, Math.min(rowCount, (chunk + 1) * rowsPerChunk)]
@@ -193,7 +195,9 @@ const CHUNK_ATTR = 'data-sp-chunk'
 const ROW_CHUNK_ATTR = 'data-sp-row'
 const COL_CHUNK_ATTR = 'data-sp-col'
 const HOST_ATTR = 'data-sp-rows'
+const ROOT_HOST_ATTR = 'data-sp-host'
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'])
+let nextHostId = 1
 
 /** The index line of a row that draws the cells `cells` as real text: those cells are empty, the tabs stay. `null`: an empty line. */
 export function realLine(line: string, cells: readonly number[] | null): string {
@@ -288,7 +292,7 @@ function collectSearchableRuns(root: Element, win: Window | null, cache?: StyleC
         }
       } else if (child.nodeType === 1) {
         const el = child as Element
-        if (isSubtreeSkipped(el, win, false, cache)) continue
+        if (el.hasAttribute(ROOT_HOST_ATTR) || isSubtreeSkipped(el, win, false, cache)) continue
         if (isBlockBoundary(el, win, cache)) {
           flush()
           if (el.tagName !== 'BR') visit(el)
@@ -306,27 +310,53 @@ function collectSearchableRuns(root: Element, win: Window | null, cache?: StyleC
 
 type SourcePoint = { node: Text; offset: number }
 
-/** Lowercase a run of text nodes while mapping each folded UTF-16 unit back to its exact source node and offset. */
+/** Lowercase a whole run of text nodes while mapping each folded UTF-16 unit back to its exact source node and offset. */
 function foldRun(nodes: readonly Text[]): { text: string; starts: SourcePoint[]; ends: SourcePoint[] } {
-  let text = ''
+  let raw = ''
   const starts: SourcePoint[] = []
   const ends: SourcePoint[] = []
+  for (const node of nodes) {
+    const src = node.data
+    raw += src
+    let i = 0
+    while (i < src.length) {
+      const cp = src.codePointAt(i)!
+      const step = cp > 0xffff ? 2 : 1
+      const lowLen = src.slice(i, i + step).toLowerCase().length
+      for (let j = 0; j < lowLen; j++) {
+        starts.push({ node, offset: i })
+        ends.push({ node, offset: i + step })
+      }
+      i += step
+    }
+  }
+  const whole = raw.toLowerCase()
+  if (whole.length === starts.length) {
+    return { text: whole, starts, ends }
+  }
+  // Fallback if any context-sensitive lowercasing rule alters UTF-16 length across the run.
+  const fbStarts: SourcePoint[] = []
+  const fbEnds: SourcePoint[] = []
+  let prevLen = 0
+  let prefix = ''
   for (const node of nodes) {
     const src = node.data
     let i = 0
     while (i < src.length) {
       const cp = src.codePointAt(i)!
       const step = cp > 0xffff ? 2 : 1
-      const low = src.slice(i, i + step).toLowerCase()
-      for (let j = 0; j < low.length; j++) {
-        starts.push({ node, offset: i })
-        ends.push({ node, offset: i + step })
+      prefix += src.slice(i, i + step)
+      const nextLen = prefix.toLowerCase().length
+      const delta = Math.max(0, nextLen - prevLen)
+      for (let j = 0; j < delta; j++) {
+        fbStarts.push({ node, offset: i })
+        fbEnds.push({ node, offset: i + step })
       }
-      text += low
+      prevLen = nextLen
       i += step
     }
   }
-  return { text, starts, ends }
+  return { text: whole, starts: fbStarts, ends: fbEnds }
 }
 
 /**
@@ -367,13 +397,13 @@ export function hitOfSelection(
  */
 export function rangeOfHit(rowEl: Element, query: string, nth: number): Range | null {
   const q = query.toLowerCase()
-  if (!q || !Number.isInteger(nth) || nth < 0) return null
+  if (!q || !Number.isSafeInteger(nth) || nth < 0) return null
   const doc = rowEl.ownerDocument
   const win = doc.defaultView
   if (hasHiddenAncestor(rowEl, doc.documentElement, win)) return null
   let left = nth
   for (const cell of Array.from(rowEl.children)) {
-    if (isSubtreeSkipped(cell, win, false)) continue
+    if (cell.hasAttribute(ROOT_HOST_ATTR) || isSubtreeSkipped(cell, win, false)) continue
     const runs = collectSearchableRuns(cell, win)
     for (const nodes of runs) {
       const { text, starts, ends } = foldRun(nodes)
@@ -441,7 +471,7 @@ function findRenderedCellMap(rowEl: HTMLElement, renderedCols: readonly number[]
     const attr = child.getAttribute('data-col')
     if (attr !== null) {
       const col = Number(attr)
-      if (Number.isInteger(col) && col >= 0) {
+      if (Number.isSafeInteger(col) && col >= 0) {
         map.set(col, child)
         foundExplicit = true
       }
@@ -516,14 +546,16 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   const per = options.rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
   assertRowsPerChunk(per)
   const sparseMax = options.sparseMaxChunks ?? DEFAULT_SPARSE_MAX_CHUNKS
-  if (!Number.isInteger(sparseMax) || sparseMax < 0) {
-    throw new RangeError('sparseMaxChunks must be a non-negative integer')
+  if (!Number.isSafeInteger(sparseMax) || sparseMax < 0) {
+    throw new RangeError('sparseMaxChunks must be a non-negative safe integer')
   }
   const rowTop = options.rowTop ?? 0
   assertFinite(rowTop, 'rowTop')
 
   const doc = host.ownerDocument
   const win = doc.defaultView as Window
+  const hostId = String(nextHostId++)
+  host.setAttribute(ROOT_HOST_ATTR, hostId)
   const startedAt = win.performance.now()
   const count = chunkCount(rowCount, per)
 
@@ -589,31 +621,39 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   let hideFrame = 0
   let destroyed = false
 
-  // Strict DOM ownership checks: ignore nodes outside host or owned by another Scrollport instance.
+  // Strict DOM ownership checks: ignore nodes outside host or owned by a nested/sibling Scrollport instance.
+  const isInNestedHost = (n: Node | null): boolean => {
+    if (!n || !host.contains(n)) return false
+    const e = n.nodeType === 1 ? (n as Element) : n.parentElement
+    if (!e || e === host) return false
+    const nearest = e.closest(`[${ROOT_HOST_ATTR}]`)
+    return nearest !== null && nearest !== host
+  }
+
   const ownedChunkOf = (n: Node | null): HTMLElement | null => {
-    if (!n || !host.contains(n)) return null
+    if (!n || !host.contains(n) || isInNestedHost(n)) return null
     const e = n.nodeType === 1 ? (n as Element) : n.parentElement
     const c = e ? e.closest<HTMLElement>(`[${CHUNK_ATTR}]`) : null
-    if (!c || !host.contains(c)) return null
+    if (!c || !host.contains(c) || isInNestedHost(c)) return null
     if (c.hasAttribute(ROW_CHUNK_ATTR)) return rowChunkMeta.has(c) ? c : null
     const k = Number(c.getAttribute(CHUNK_ATTR))
-    return Number.isInteger(k) && chunks[k] === c ? c : null
+    return Number.isSafeInteger(k) && chunks[k] === c ? c : null
   }
 
   const ownedHostOf = (n: Node | null): HTMLElement | null => {
-    if (!n || !host.contains(n)) return null
+    if (!n || !host.contains(n) || isInNestedHost(n)) return null
     const e = n.nodeType === 1 ? (n as Element) : n.parentElement
     const h = e ? e.closest<HTMLElement>(`[${HOST_ATTR}]`) : null
-    if (!h || !host.contains(h)) return null
+    if (!h || !host.contains(h) || isInNestedHost(h)) return null
     const k = Number(h.getAttribute(HOST_ATTR))
-    return Number.isInteger(k) && hosts.get(k) === h ? h : null
+    return Number.isSafeInteger(k) && hosts.get(k) === h ? h : null
   }
 
   const ownedRowOf = (n: Node | null): HTMLElement | null => {
-    if (!n || !host.contains(n)) return null
+    if (!n || !host.contains(n) || isInNestedHost(n)) return null
     const e = n.nodeType === 1 ? (n as Element) : n.parentElement
     const rowEl = e ? e.closest<HTMLElement>('[data-row]') : null
-    if (!rowEl || !host.contains(rowEl)) return null
+    if (!rowEl || !host.contains(rowEl) || isInNestedHost(rowEl)) return null
     const h = ownedHostOf(rowEl)
     return h && h.contains(rowEl) ? rowEl : null
   }
@@ -626,14 +666,14 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       const attr = child.getAttribute('data-row')
       if (attr !== null) {
         const idx = Number(attr)
-        if (Number.isInteger(idx) && idx >= first && idx < end) byRow.set(idx, child as HTMLElement)
+        if (Number.isSafeInteger(idx) && idx >= first && idx < end) byRow.set(idx, child as HTMLElement)
       }
     }
     return byRow
   }
 
   function bandHost(k: number): HTMLElement {
-    if (!Number.isInteger(k) || k < 0 || k >= count) {
+    if (!Number.isSafeInteger(k) || k < 0 || k >= count) {
       throw new RangeError('band must be a valid chunk index')
     }
     let h = hosts.get(k)
@@ -860,10 +900,10 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
   function setRealBands(bands: Iterable<number>, cells: readonly number[] | null = null, fullBands: Iterable<number> = []) {
     if (destroyed) return
     const full = new Set<number>()
-    for (const k of fullBands) if (Number.isInteger(k) && k >= 0 && k < count) full.add(k)
-    const sorted = cells ? [...new Set(cells.filter((c) => Number.isInteger(c) && c >= 0))].sort((x, y) => x - y) : null
+    for (const k of fullBands) if (Number.isSafeInteger(k) && k >= 0 && k < count) full.add(k)
+    const sorted = cells ? [...new Set(cells.filter((c) => Number.isSafeInteger(c) && c >= 0))].sort((x, y) => x - y) : null
     const next = new Map<number, readonly number[] | null>()
-    for (const k of bands) if (Number.isInteger(k) && k >= 0 && k < count) next.set(k, full.has(k) ? null : sorted)
+    for (const k of bands) if (Number.isSafeInteger(k) && k >= 0 && k < count) next.set(k, full.has(k) ? null : sorted)
     for (const k of full) next.set(k, null)
     const old = real
     const changed: number[] = []
@@ -1015,7 +1055,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         : rowAtOffset((c.firstChild as Text).data, s.anchorOffset, Number(c.getAttribute(CHUNK_ATTR)) * per)
     } else if (rowEl) {
       const parsed = Number(rowEl.getAttribute('data-row'))
-      if (Number.isInteger(parsed) && parsed >= 0 && parsed < rowCount) row = parsed
+      if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed < rowCount) row = parsed
     }
     if (row >= 0) {
       if (!doc.hasFocus()) lastRevealBand = chunkOfRow(row, per)
@@ -1068,12 +1108,20 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
 
     const styleCache: StyleCache = new Map()
 
+    const isDisplayNone = (cur: Element): boolean => {
+      // jsdom's default UA stylesheet applies `display: none` to `[hidden="until-found"]`; check explicit inline display on until-found elements.
+      if (cur.getAttribute('hidden') === 'until-found') {
+        return (cur as HTMLElement).style?.display === 'none'
+      }
+      return computedStyleOf(cur, win, styleCache)?.display === 'none'
+    }
+
     const hostHidden = (() => {
       let cur: Element | null = host
       while (cur) {
         if (SKIP_TAGS.has(cur.tagName) || cur.hasAttribute('inert')) return true
         if (cur.hasAttribute('hidden') && cur.getAttribute('hidden') !== 'until-found') return true
-        if (computedStyleOf(cur, win, styleCache)?.display === 'none') return true
+        if (isDisplayNone(cur)) return true
         cur = cur.parentElement
       }
       return false
@@ -1096,7 +1144,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
           SKIP_TAGS.has(cur.tagName) ||
           cur.hasAttribute('inert') ||
           (cur.hasAttribute('hidden') && cur.getAttribute('hidden') !== 'until-found') ||
-          computedStyleOf(cur, win, styleCache)?.display === 'none'
+          isDisplayNone(cur)
         ) {
           hidden = true
           break
@@ -1112,9 +1160,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const el = (n as Text).parentElement
       if (!el) continue
-      if (el.closest('script,style,template,noscript,[inert]')) continue
-      const hid = el.closest('[hidden]')
-      if (hid && hid.getAttribute('hidden') !== 'until-found') continue
+      if (isInNestedHost(el)) continue
+      if (isHiddenFromHost(el) || isTextHiddenByVisibility(el, win, styleCache)) continue
 
       const ck = ownedChunkOf(el)
       if (ck) {
@@ -1154,7 +1201,6 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       }
 
       if (el.closest(`[${CHUNK_ATTR}]`)) continue
-      if (isHiddenFromHost(el) || isTextHiddenByVisibility(el, win, styleCache)) continue
 
       const rowEl = ownedRowOf(el)
       if (rowEl) {
@@ -1172,7 +1218,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
         }
         if (visitedCells.has(cell)) continue
         visitedCells.add(cell)
-        if (isSubtreeSkipped(cell, win, false, styleCache)) continue
+        if (cell.hasAttribute(ROOT_HOST_ATTR) || isSubtreeSkipped(cell, win, false, styleCache)) continue
         const row = Number(rowEl.getAttribute('data-row'))
         const runs = collectSearchableRuns(cell, win, styleCache)
         for (const runNodes of runs) {
@@ -1248,6 +1294,7 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       revealed.clear()
       hostBeforeChunk.clear()
       attached = []
+      if (host.getAttribute(ROOT_HOST_ATTR) === hostId) host.removeAttribute(ROOT_HOST_ATTR)
     },
   }
 }
