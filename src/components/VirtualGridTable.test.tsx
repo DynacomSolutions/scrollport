@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ColumnDef, Row, SortingState } from '@tanstack/react-table'
@@ -637,6 +637,57 @@ describe('VirtualGridTable with native find', () => {
       expect(find!.audit('Name')).toMatchObject({ expected: 4, total: 4, duplicates: [], other: [], extra: [] })
       expect(find!.audit('Actions')).toMatchObject({ expected: 0, total: 0, other: [], extra: [] })
     })
+
+    it('extracts plain text for card aria-label and data-label from function headers without leaking function source', () => {
+      const fnHeaderCols: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: () => <span>Full name</span>,
+          size: 200,
+          meta: { findText: (row) => row.original.name } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.name} />,
+        },
+        {
+          accessorKey: 'city',
+          header: () => (
+            <>
+              <span>Home</span> <strong>city</strong>
+            </>
+          ),
+          size: 160,
+          meta: { findText: (row) => row.original.city } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={row.original.city} />,
+        },
+        {
+          id: 'fallbackId',
+          accessorFn: (row) => `${row.score}`,
+          header: () => <svg aria-hidden="true" />,
+          size: 100,
+          meta: { findText: (row) => `${row.original.score}` } as ColumnMeta<Person>,
+          cell: ({ row }) => <IndexedText text={`${row.original.score}`} />,
+        },
+      ]
+
+      render(
+        <VirtualGridTable<Person>
+          tableId="card-fn-headers"
+          data={people(2)}
+          columns={fnHeaderCols}
+          displayMode="card"
+          nativeFind
+        />,
+      )
+
+      const firstCard = el.querySelector<HTMLElement>('[data-row="0"]')!
+      const fields = Array.from(firstCard.querySelectorAll<HTMLElement>('.card-field'))
+      const labels = Array.from(firstCard.querySelectorAll<HTMLElement>('.card-field-label'))
+      expect(fields.map((f) => f.getAttribute('aria-label'))).toEqual(['Full name', 'Home city', 'fallbackId'])
+      expect(labels.map((l) => l.getAttribute('data-label'))).toEqual(['Full name', 'Home city', 'fallbackId'])
+      for (const value of [...fields.map((f) => f.getAttribute('aria-label') ?? ''), ...labels.map((l) => l.getAttribute('data-label') ?? '')]) {
+        expect(value).not.toContain('=>')
+        expect(value).not.toContain('function')
+      }
+    })
   })
 
   describe('H3: sticky group label searchability and interactivity', () => {
@@ -873,6 +924,112 @@ describe('VirtualGridTable with native find', () => {
         total: 1,
         missing: [],
         duplicates: [],
+        other: [],
+      })
+    })
+
+    it('keeps 1 audit match and updates aria-label when a sticky plain-text button updates its own state', async () => {
+      function StatefulStickyButton({ department }: { department: string }) {
+        const [open, setOpen] = useState(false)
+        return (
+          <button type="button" className="stateful-sticky-btn" onClick={() => setOpen((v) => !v)}>
+            {open ? `${department} (open)` : department}
+          </button>
+        )
+      }
+
+      const statefulCols: ColumnDef<GroupNode>[] = [
+        {
+          accessorKey: 'department',
+          header: 'Department',
+          size: 260,
+          meta: {
+            fixed: true,
+            sticky: true,
+            findText: (row: Row<GroupNode>) =>
+              row.original.rowType === 'department' ? row.original.department : 'Member row',
+          } as ColumnMeta<GroupNode>,
+          cell: ({ row }) =>
+            row.original.rowType === 'department' ? (
+              <StatefulStickyButton department={row.original.department} />
+            ) : (
+              <IndexedText text="Member row" />
+            ),
+        },
+        {
+          accessorKey: 'username',
+          header: 'User',
+          size: 200,
+          meta: { findText: (row: Row<GroupNode>) => (row.original.rowType === 'department' ? '' : `user-${row.original.id}`) } as ColumnMeta<GroupNode>,
+          cell: ({ row }) => (row.original.rowType === 'department' ? null : <IndexedText text={`user-${row.original.id}`} />),
+        },
+      ]
+
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 140 },
+        { name: 'Sales', count: 20 },
+      ])
+      let find: NativeFind | null = null
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="sticky-stateful-btn"
+          data={grouped}
+          columns={statefulCols}
+          displayMode="table"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      act(() => {
+        wrap.scrollTop = 1
+        wrap.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+
+      const overlay = el.querySelector<HTMLElement>('.department-sticky-overlay')!
+      expect(overlay).not.toBeNull()
+      const btn = overlay.querySelector<HTMLButtonElement>('.stateful-sticky-btn')!
+      expect(btn.getAttribute('aria-label')).toBe('Engineering')
+      expect(find!.audit('Engineering')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        total: 1,
+        realMatches: 1,
+        missing: [],
+        duplicates: [],
+        other: [],
+      })
+
+      // Click updates only StatefulStickyButton's own React state without re-rendering VirtualGridTable.
+      act(() => {
+        btn.click()
+      })
+      await settle()
+
+      expect(btn.getAttribute('aria-label')).toBe('Engineering (open)')
+      const mirror = btn.querySelector<HTMLSpanElement>('[data-sp-overlay-text]')!
+      expect(mirror).not.toBeNull()
+      expect(mirror.hasAttribute('inert')).toBe(true)
+      expect(mirror.textContent).toBe('Engineering (open)')
+      expect(find!.audit('Engineering')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        total: 1,
+        realMatches: 1,
+        missing: [],
+        duplicates: [],
+        other: [],
+      })
+      expect(find!.audit('Engineering (open)')).toMatchObject({
+        expected: 0,
+        total: 0,
         other: [],
       })
     })
