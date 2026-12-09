@@ -8,7 +8,7 @@
   --surface-3: rgba(255, 255, 255, 0.08);
   --fg: #ffffff;
   --fg-soft: rgba(255, 255, 255, 0.78);
-  --muted: #737373;
+  --muted: #9a9a9a;
   --border: #242424;
   --border-strong: rgba(255, 255, 255, 0.18);
   --accent: #e8414a;
@@ -452,10 +452,25 @@ body {
   width: 100%;
 }
 
-.card-group-virtual-item {
+.card-groups-virtual > [data-sp-rows],
+.card-groups-virtual > div:not([data-sp-chunk]) {
+  position: absolute;
+  left: 0;
+  top: 0 !important;
+  width: 100% !important;
+  min-width: 100%;
+  height: 0;
+}
+
+.card-group-virtual-item,
+.card-virtual-item {
   position: absolute;
   left: 0.8rem;
   right: 0.8rem;
+}
+
+.card-subcard.card-virtual-item {
+  left: 1.45rem;
 }
 
 .card-group-card {
@@ -561,7 +576,7 @@ body {
 @media (max-width: 640px) {
   .card-meta,
   .card-details {
-    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
 }
 
@@ -831,7 +846,8 @@ body {
 .department-sticky-overlay {
   position: sticky;
   top: var(--header-height, 46px);
-  z-index: 25;
+  z-index: 28;
+  isolation: isolate;
   height: 0;
   overflow: visible;
   pointer-events: none;
@@ -839,6 +855,10 @@ body {
 
 .department-sticky-overlay .grid-row {
   pointer-events: auto;
+}
+
+.department-sticky-overlay [inert] {
+  pointer-events: none;
 }
 
 .edge-col {
@@ -855,9 +875,10 @@ body {
   container-type: scroll-state;
 }
 
-.source-under-sticky-overlay .sticky-col,
-.source-under-sticky-overlay .sticky-edge {
-  visibility: hidden;
+.source-under-sticky-overlay .sticky-col::after,
+.source-under-sticky-overlay .sticky-edge-start::after,
+.source-under-sticky-overlay .sticky-edge-end::before {
+  opacity: 0;
 }
 
 .sticky-edge-start {
@@ -868,6 +889,11 @@ body {
 .sticky-edge-end {
   right: 0;
   z-index: 34;
+}
+
+.body-row .sticky-edge-start,
+.body-row .sticky-edge-end {
+  z-index: 25;
 }
 
 .row-department .sticky-edge {
@@ -1102,6 +1128,15 @@ body {
 .link-cell:hover {
   color: var(--accent-text);
   text-decoration-color: var(--accent-text);
+}
+
+.email-cell {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* Wraps highlighted cell text. As the only flex item of its parent, it holds the text and the marks as one inline run. */

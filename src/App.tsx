@@ -115,8 +115,15 @@ function formatDateTime(value: string) {
   return text
 }
 
+const hostCache = new Map<string, string>()
+
 function hostOf(url: string) {
-  return new URL(url).host
+  let host = hostCache.get(url)
+  if (host === undefined) {
+    host = new URL(url).host
+    hostCache.set(url, host)
+  }
+  return host
 }
 
 /** Rows of the demo. The table draws only the rows in view, and the find bar reaches all of them. */
@@ -179,10 +186,6 @@ export function highlightText(text: string, query: string): ReactNode {
   // One inline wrapper keeps the text and the marks in one inline formatting context. Without it, a flex parent
   // makes every piece its own flex item, and native Find cannot match text across the pieces.
   return parts.length > 0 ? <span className="cell-text">{parts}</span> : <IndexedText text={source} />
-}
-
-function uniqueSorted(values: string[]): string[] {
-  return Array.from(new Set(values)).sort((a, b) => a.localeCompare(b))
 }
 
 function matchesPill(row: UserRecord, pill: OmniSearchPill, columns: OmniSearchColumn<UserRecord>[]): boolean {
@@ -382,7 +385,37 @@ function writeSearchStateToUrl(tableId: string, state: OmniSearchState, sorting:
   }
 }
 
-function toTableRows(records: UserRecord[]): TableRow[] {
+const userTableRowCache = new WeakMap<UserRecord, TableRow>()
+
+function toUserTableRow(user: UserRecord): TableRow {
+  let cached = userTableRowCache.get(user)
+  if (!cached) {
+    cached = {
+      ...user,
+      id: `user-${user.id}`,
+      recordId: user.id,
+      rowType: 'user',
+      userCount: 1,
+    }
+    userTableRowCache.set(user, cached)
+  }
+  return cached
+}
+
+function updatePrecision(precisionMap: Record<NumericColumnKey, number>, row: TableRow) {
+  for (const key of NUMERIC_COLUMNS) {
+    const value = row[key]
+    if (typeof value === 'number') {
+      const decimals = getDecimalPlaces(value)
+      if (decimals > precisionMap[key]) {
+        precisionMap[key] = decimals
+      }
+    }
+  }
+}
+
+function buildTableModel(records: UserRecord[]): { rows: TableRow[]; numericPrecision: Record<NumericColumnKey, number> } {
+  const precisionMap = Object.fromEntries(NUMERIC_COLUMNS.map((key) => [key, 0])) as Record<NumericColumnKey, number>
   const grouped = new Map<string, UserRecord[]>()
   for (const record of records) {
     const bucket = grouped.get(record.department)
@@ -393,27 +426,42 @@ function toTableRows(records: UserRecord[]): TableRow[] {
     }
   }
 
-  return Array.from(grouped.entries())
+  const rows = Array.from(grouped.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([department, users]) => {
       const userCount = users.length
-      const totalRevenue = users.reduce((acc, row) => acc + row.revenue, 0)
-      const totalBalance = users.reduce((acc, row) => acc + row.balance, 0)
-      const totalMrr = users.reduce((acc, row) => acc + row.mrr, 0)
-      const totalArr = users.reduce((acc, row) => acc + row.arr, 0)
-      const totalExpense = users.reduce((acc, row) => acc + row.expense, 0)
+      let totalRevenue = 0
+      let totalBalance = 0
+      let totalMrr = 0
+      let totalArr = 0
+      let totalExpense = 0
+      let totalOrders = 0
+      let totalSessions = 0
+      let totalConversionRate = 0
+      let totalScore = 0
+      let totalTicketsOpen = 0
 
-      const subRows: TableRow[] = users
-        .sort((a, b) => a.username.localeCompare(b.username))
-        .map((user) => ({
-          ...user,
-          id: `user-${user.id}`,
-          recordId: user.id,
-          rowType: 'user',
-          userCount: 1,
-        }))
+      users.sort((a, b) => a.username.localeCompare(b.username))
+      const subRows: TableRow[] = new Array(userCount)
 
-      return {
+      for (let i = 0; i < userCount; i += 1) {
+        const user = users[i]
+        totalRevenue += user.revenue
+        totalBalance += user.balance
+        totalMrr += user.mrr
+        totalArr += user.arr
+        totalExpense += user.expense
+        totalOrders += user.orders
+        totalSessions += user.sessions
+        totalConversionRate += user.conversionRate
+        totalScore += user.score
+        totalTicketsOpen += user.ticketsOpen
+        const userRow = toUserTableRow(user)
+        updatePrecision(precisionMap, userRow)
+        subRows[i] = userRow
+      }
+
+      const groupRow: TableRow = {
         id: `department-${department.toLowerCase()}`,
         recordId: 0,
         rowType: 'department',
@@ -432,21 +480,25 @@ function toTableRows(records: UserRecord[]): TableRow[] {
         website: '',
         profileUrl: '',
         company: '',
-        orders: users.reduce((acc, row) => acc + row.orders, 0),
-        sessions: users.reduce((acc, row) => acc + row.sessions, 0),
-        conversionRate: roundTo(users.reduce((acc, row) => acc + row.conversionRate, 0) / Math.max(userCount, 1), 4),
+        orders: totalOrders,
+        sessions: totalSessions,
+        conversionRate: roundTo(totalConversionRate / Math.max(userCount, 1), 4),
         revenue: roundTo(totalRevenue, 2),
         balance: roundTo(totalBalance, 2),
         mrr: roundTo(totalMrr, 2),
         arr: roundTo(totalArr, 2),
         expense: roundTo(totalExpense, 2),
-        score: Math.round(users.reduce((acc, row) => acc + row.score, 0) / Math.max(userCount, 1)),
-        ticketsOpen: users.reduce((acc, row) => acc + row.ticketsOpen, 0),
+        score: Math.round(totalScore / Math.max(userCount, 1)),
+        ticketsOpen: totalTicketsOpen,
         renewalDate: users[0]?.renewalDate ?? new Date().toISOString().slice(0, 10),
         userCount,
         subRows,
-      } satisfies TableRow
+      }
+      updatePrecision(precisionMap, groupRow)
+      return groupRow
     })
+
+  return { rows, numericPrecision: precisionMap }
 }
 
 const getTableRowId = (row: TableRow) => row.id
@@ -477,6 +529,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
   const [searchState, setSearchState] = useState<OmniSearchState>(initialSearchState)
   const [sorting, setSorting] = useState<SortingState>(initialSortingState)
   const [autoScrollX, setAutoScrollX] = useState<'left' | 'right' | 'off'>(initialAutoScrollX)
+  const [autoScrollXTrigger, setAutoScrollXTrigger] = useState(0)
   const [displayMode, setDisplayMode] = useState<TableDisplayMode>(initialDisplayMode)
   const baseData = useMemo(() => generateData(rowCount), [rowCount])
   const rawSearchPill = searchState.pills.find((pill) => pill.columnId === RAW_SEARCH_PILL_ID)
@@ -487,11 +540,23 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
   const hasActiveSearch = searchState.globalQuery.trim().length > 0 || searchState.pills.length > 0
 
   const omniColumns = useMemo<OmniSearchColumn<UserRecord>[]>(() => {
-    const statusOptions = uniqueSorted(baseData.map((row) => row.status))
-    const planOptions = uniqueSorted(baseData.map((row) => row.plan))
-    const departmentOptions = uniqueSorted(baseData.map((row) => row.department))
-    const countryOptions = uniqueSorted(baseData.map((row) => row.country))
-    const cityOptions = uniqueSorted(baseData.map((row) => row.city))
+    const statusSet = new Set<string>()
+    const planSet = new Set<string>()
+    const departmentSet = new Set<string>()
+    const countrySet = new Set<string>()
+    const citySet = new Set<string>()
+    for (const row of baseData) {
+      statusSet.add(row.status)
+      planSet.add(row.plan)
+      departmentSet.add(row.department)
+      countrySet.add(row.country)
+      citySet.add(row.city)
+    }
+    const statusOptions = Array.from(statusSet).sort((a, b) => a.localeCompare(b))
+    const planOptions = Array.from(planSet).sort((a, b) => a.localeCompare(b))
+    const departmentOptions = Array.from(departmentSet).sort((a, b) => a.localeCompare(b))
+    const countryOptions = Array.from(countrySet).sort((a, b) => a.localeCompare(b))
+    const cityOptions = Array.from(citySet).sort((a, b) => a.localeCompare(b))
 
     return [
       { id: 'department', label: 'Department', kind: 'enum', enumOptions: departmentOptions, getValue: (row) => row.department },
@@ -525,6 +590,9 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
 
   const filteredBaseData = useMemo(() => {
     const global = rawQuery.toLowerCase()
+    if (!global && fieldPills.length === 0) {
+      return baseData
+    }
 
     return baseData.filter((row) => {
       const matchesGlobal =
@@ -542,7 +610,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
       ? integerFormatter.format(baseData.length)
       : `${integerFormatter.format(filteredBaseData.length)} / ${integerFormatter.format(baseData.length)}`
 
-  const data = useMemo(() => toTableRows(filteredBaseData), [filteredBaseData])
+  const { rows: data, numericPrecision } = useMemo(() => buildTableModel(filteredBaseData), [filteredBaseData])
   const departmentIdsWithSubrowMatch = useMemo(() => {
     if (!hasActiveSearch) {
       return new Set<string>()
@@ -554,18 +622,25 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
     const matchingDepartmentIds = new Set<string>()
 
     for (const row of filteredBaseData) {
+      const departmentId = `department-${row.department.toLowerCase()}`
+      if (matchingDepartmentIds.has(departmentId)) {
+        continue
+      }
       const matchesGlobalSubrowField =
         hasGlobal && omniColumns.some((column) => column.id !== 'department' && includesInsensitive(toText(column.getValue(row)), global))
       const matchesNonDepartmentPills =
         hasNonDepartmentPillFilters && nonDepartmentPills.every((pill) => matchesPill(row, pill, omniColumns))
 
       if (matchesGlobalSubrowField || matchesNonDepartmentPills) {
-        matchingDepartmentIds.add(`department-${row.department.toLowerCase()}`)
+        matchingDepartmentIds.add(departmentId)
+        if (matchingDepartmentIds.size >= data.length) {
+          break
+        }
       }
     }
 
     return matchingDepartmentIds
-  }, [filteredBaseData, hasActiveSearch, nonDepartmentPills, omniColumns, rawQuery])
+  }, [data.length, filteredBaseData, hasActiveSearch, nonDepartmentPills, omniColumns, rawQuery])
 
   const autoExpandedRowIds = useMemo(
     () =>
@@ -576,29 +651,6 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
         : [],
     [data, departmentIdsWithSubrowMatch, hasActiveSearch],
   )
-
-  const numericPrecision = useMemo(() => {
-    const precisionMap = Object.fromEntries(NUMERIC_COLUMNS.map((key) => [key, 0])) as Record<NumericColumnKey, number>
-    const allRows: TableRow[] = []
-
-    for (const row of data) {
-      allRows.push(row)
-      if (row.subRows) {
-        allRows.push(...row.subRows)
-      }
-    }
-
-    for (const row of allRows) {
-      for (const key of NUMERIC_COLUMNS) {
-        const value = row[key]
-        if (typeof value === 'number') {
-          precisionMap[key] = Math.max(precisionMap[key], getDecimalPlaces(value))
-        }
-      }
-    }
-
-    return precisionMap
-  }, [data])
 
   const numberFormatters = useMemo(() => {
     const byKey = {} as Record<NumericColumnKey, Intl.NumberFormat>
@@ -652,7 +704,13 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
         text: (row) => (row.rowType === 'department' ? `${row.department} ${row.userCount} users` : row.department),
         cell: (row) =>
           isGroup(row) ? (
-            <button className="group-toggle" type="button" onClick={row.getToggleExpandedHandler()}>
+            <button
+              className="group-toggle"
+              type="button"
+              aria-expanded={row.getIsExpanded()}
+              aria-label={`${row.original.department} ${row.original.userCount} users`}
+              onClick={row.getToggleExpandedHandler()}
+            >
               <span className={`chevron${row.getIsExpanded() ? ' is-open' : ''}`} aria-hidden="true" {...{ inert: '' as unknown as boolean }} />
               <span className="group-label">
                 <strong>{highlightText(row.original.department, rawQuery)}</strong>
@@ -694,7 +752,20 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
             </div>
           ),
       },
-      { key: 'email', header: 'Email', size: 240, minSize: 220, meta: { minPx: 220 }, text: (row) => row.email },
+      {
+        key: 'email',
+        header: 'Email',
+        size: 240,
+        minSize: 220,
+        meta: { minPx: 220 },
+        text: (row) => row.email,
+        cell: (row, text) =>
+          isGroup(row) ? null : (
+            <span className="email-cell" title={text}>
+              {highlightText(text, rawQuery)}
+            </span>
+          ),
+      },
       { key: 'role', header: 'Role', size: 190, minSize: 180, meta: { minPx: 180 }, text: (row) => row.role },
       { key: 'country', header: 'Country', size: 170, minSize: 160, meta: { minPx: 160 }, text: (row) => row.country },
       { key: 'city', header: 'City', size: 140, minSize: 130, meta: { minPx: 130 }, text: (row) => row.city },
@@ -887,10 +958,10 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
                   <button type="button" className={autoScrollX === 'off' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('off'); closeDropdown(event) }}>
                     ↔ Off
                   </button>
-                  <button type="button" className={autoScrollX === 'left' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('left'); closeDropdown(event) }}>
+                  <button type="button" className={autoScrollX === 'left' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('left'); setAutoScrollXTrigger((n) => n + 1); closeDropdown(event) }}>
                     ⬅ Left
                   </button>
-                  <button type="button" className={autoScrollX === 'right' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('right'); closeDropdown(event) }}>
+                  <button type="button" className={autoScrollX === 'right' ? 'is-selected' : undefined} onClick={(event) => { setAutoScrollX('right'); setAutoScrollXTrigger((n) => n + 1); closeDropdown(event) }}>
                     ➡ Right
                   </button>
                 </div>
@@ -927,6 +998,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
             sorting={sorting}
             onSortingChange={setSorting}
             autoScrollX={autoScrollX}
+            autoScrollXTrigger={autoScrollXTrigger}
             getRowId={getTableRowId}
             getSubRows={getTableSubRows}
             isSubheaderRow={isDepartmentRow}

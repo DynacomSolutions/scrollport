@@ -109,5 +109,14 @@ describe('App cell parity and highlightText', () => {
     expect([userAudit.missing, userAudit.duplicates, userAudit.extra, userAudit.corrupt]).toEqual([[], [], [], []])
     expect(userAudit.total).toBe(userAudit.expectedOccurrences)
     expect(rangeOfHit(userRow, userQuery.toLowerCase(), 0)?.toString().toLowerCase()).toBe(userQuery.toLowerCase())
-  })
+
+    // Email cell uses .email-cell with a title attribute holding the full address.
+    const emailEl = userRow.querySelector<HTMLElement>('.email-cell')!
+    expect(emailEl).not.toBeNull()
+    expect(emailEl.getAttribute('title')).toBe(emailEl.textContent)
+    expect(emailEl.textContent).toContain('@')
+    const emailAudit = findTest!.check(emailEl.textContent!)
+    expect([emailAudit.missing, emailAudit.duplicates, emailAudit.extra, emailAudit.corrupt]).toEqual([[], [], [], []])
+    expect(emailAudit.total).toBe(emailAudit.expectedOccurrences)
+  }, 15_000)
 })
