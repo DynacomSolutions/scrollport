@@ -22,17 +22,48 @@ const CARD_ROWS_PER_CHUNK = 8
 const CARD_ESTIMATE_HEIGHT = 280
 const CARD_GROUP_ESTIMATE_HEIGHT = 160
 const CARD_GAP = 10
+const DEFAULT_VIEWPORT_HEIGHT = 720
+const TABLE_SKELETON_MIN_ROWS = 8
+const TABLE_SKELETON_MAX_ROWS = 28
+const TABLE_BACKDROP_MIN_ROWS = 16
+const TABLE_BACKDROP_MAX_ROWS = 24
+const CARD_SKELETON_ESTIMATE_HEIGHT = 176
+const CARD_SKELETON_MIN_COUNT = 4
+const CARD_SKELETON_MAX_COUNT = 8
+const CARD_SKELETON_MAX_FIELDS = 6
+
+const TEXT_SKELETON_WIDTHS = [68, 54, 78, 62, 84, 58, 72, 48] as const
+const NUMERIC_SKELETON_WIDTHS = [46, 58, 40, 64, 52, 44] as const
+const PILL_SKELETON_WIDTHS = [62, 74, 56, 68] as const
+const USER_PRIMARY_WIDTHS = [64, 74, 58, 70, 62] as const
+const USER_SECONDARY_WIDTHS = [48, 56, 42, 52, 46] as const
+const CARD_LABEL_WIDTHS = [36, 44, 32, 48, 40, 38] as const
+
+export type ColumnSkeletonVariant = 'text' | 'numeric' | 'pill' | 'user'
 
 export type ColumnMeta<TData extends object = object> = {
   fixed?: boolean
   minPx?: number
   numeric?: boolean
   sticky?: boolean
+  skeleton?: ColumnSkeletonVariant
   /**
    * The text that the cell shows, for native find. Needed for a cell that draws more than the plain value (a formatted
    * number, a name with a handle). Without it the index holds `String(row.getValue(columnId))`.
    */
   findText?: (row: Row<TData>) => string
+}
+
+function pickSkeletonWidth(widths: readonly number[], rowSeed: number, colSeed: number): string {
+  const index = Math.abs(rowSeed * 7 + colSeed * 3) % widths.length
+  return `${widths[index]}%`
+}
+
+function resolveSkeletonVariant(meta: ColumnMeta): ColumnSkeletonVariant {
+  if (meta.skeleton) {
+    return meta.skeleton
+  }
+  return meta.numeric ? 'numeric' : 'text'
 }
 
 export type TableDisplayMode = 'table' | 'card' | 'auto'
@@ -71,6 +102,12 @@ export type VirtualGridTableProps<TData extends object> = {
   onFind?: (find: NativeFind | null) => void
   /** Start with every group row expanded when the user has no saved state. */
   defaultExpanded?: boolean
+  /** Show shimmering skeleton rows or cards that fill the viewport instead of an empty state. */
+  isLoading?: boolean
+  /** Return false for a mounted row index to render a skeleton row or card in place of its cells. */
+  isRowLoaded?: (rowIndex: number) => boolean
+  /** Override the count of skeleton rows or cards when `isLoading` is true. */
+  skeletonRowCount?: number
 }
 
 type ScrollDerivedState = {
@@ -332,6 +369,9 @@ export function VirtualGridTable<TData extends object>({
   rowsPerChunk,
   onFind,
   defaultExpanded = false,
+  isLoading = false,
+  isRowLoaded,
+  skeletonRowCount,
 }: VirtualGridTableProps<TData>) {
   const effectiveStorageKey = storageKey ?? `table.${tableId}.column-sizing`
   const expandedStorageKey = `table.${tableId}.expanded`
@@ -374,6 +414,9 @@ export function VirtualGridTable<TData extends object>({
   const mountedRef = useRef(true)
   const [probedHeaderLabels, setProbedHeaderLabels] = useState<Record<string, string>>({})
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia(`(max-width: ${mobileBreakpoint}px)`).matches)
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : DEFAULT_VIEWPORT_HEIGHT,
+  )
 
   useEffect(() => {
     mountedRef.current = true
@@ -402,7 +445,7 @@ export function VirtualGridTable<TData extends object>({
     })
   }, [])
 
-  const setInertRef = useCallback((el: HTMLDivElement | null) => {
+  const setInertRef = useCallback((el: HTMLElement | null) => {
     if (el) {
       el.setAttribute('inert', '')
     }
@@ -505,6 +548,29 @@ export function VirtualGridTable<TData extends object>({
   const resolvedDisplayMode: Exclude<TableDisplayMode, 'auto'> = displayMode === 'auto' ? (isMobileViewport ? 'card' : 'table') : displayMode
   const isTableMode = resolvedDisplayMode === 'table'
   const isCardMode = resolvedDisplayMode === 'card'
+
+  useLayoutEffect(() => {
+    const container = tableContainerRef.current
+    if (!container) {
+      return
+    }
+    const measure = () => {
+      const rectHeight = container.getBoundingClientRect().height
+      const measured = Math.round(container.clientHeight || container.offsetHeight || rectHeight)
+      if (measured > 0) {
+        setViewportHeight((prev) => (prev === measured ? prev : measured))
+      }
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') {
+      return
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    return () => {
+      observer.disconnect()
+    }
+  }, [resolvedDisplayMode])
   const resizingColumnId = visibleColumns.find((column) => column.getIsResizing())?.id ?? null
   const highlightedResizeColumnId = resizingColumnId ?? hoveredResizeColumnId
 
@@ -615,7 +681,7 @@ export function VirtualGridTable<TData extends object>({
   })
 
   const rowVirtualizer = useVirtualizer({
-    enabled: isTableMode,
+    enabled: isTableMode && !isLoading,
     count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => rowHeight,
@@ -624,7 +690,7 @@ export function VirtualGridTable<TData extends object>({
   })
 
   const cardItemVirtualizer = useVirtualizer({
-    enabled: isCardMode,
+    enabled: isCardMode && !isLoading,
     count: rows.length,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: (index) => {
@@ -639,8 +705,8 @@ export function VirtualGridTable<TData extends object>({
   })
 
   const virtualColumns = isTableMode ? columnVirtualizer.getVirtualItems() : []
-  const virtualRows = isTableMode ? rowVirtualizer.getVirtualItems() : []
-  const virtualCardItems = isCardMode ? cardItemVirtualizer.getVirtualItems() : []
+  const virtualRows = isTableMode && !isLoading ? rowVirtualizer.getVirtualItems() : []
+  const virtualCardItems = isCardMode && !isLoading ? cardItemVirtualizer.getVirtualItems() : []
 
   const { isScrolledY, lastLeftStickyIndex, activeStickySubheaderIndex, showStickySubheaderOverlay } = scrollDerived
   const activeStickySubheaderRow =
@@ -662,8 +728,12 @@ export function VirtualGridTable<TData extends object>({
   // Native find. The index holds the text of every expanded row of the row model, in the order that the table shows it.
   // Cell texts are cached per underlying row record and TanStack row identity/index/tree state, so sorts reuse them while filters invalidate changed indices.
   const findCellCache = useMemo(() => new WeakMap<TData, CachedRowCells>(), [columns, visibleColumns])
+  const emptyRowCells = useMemo(() => visibleColumns.map(() => ''), [visibleColumns])
   const getRowCells = useCallback(
     (index: number): readonly string[] => {
+      if (isRowLoaded && !isRowLoaded(index)) {
+        return emptyRowCells
+      }
       const row = rows[index]
       const original = row.original
       const state = (row.depth << 2) | (row.getCanExpand() ? (row.getIsExpanded() ? 1 : 2) : 0)
@@ -686,10 +756,31 @@ export function VirtualGridTable<TData extends object>({
       findCellCache.set(original, { id: row.id, index: row.index, parentId: row.parentId, subRowCount, state, cells })
       return cells
     },
-    [rows, visibleColumns, findCellCache],
+    [rows, visibleColumns, findCellCache, isRowLoaded, emptyRowCells],
   )
 
   const headerHeight = table.getHeaderGroups().length * rowHeight
+  const tableBodyViewportHeight = Math.max(rowHeight, viewportHeight - headerHeight)
+  const defaultTableSkeletonCount = Math.min(
+    TABLE_SKELETON_MAX_ROWS,
+    Math.max(TABLE_SKELETON_MIN_ROWS, Math.ceil(tableBodyViewportHeight / rowHeight) + 1),
+  )
+  const loadingTableSkeletonCount =
+    skeletonRowCount !== undefined && Number.isFinite(skeletonRowCount) ? Math.max(0, Math.floor(skeletonRowCount)) : defaultTableSkeletonCount
+  const backdropTableSkeletonCount = Math.min(
+    rows.length,
+    Math.min(TABLE_BACKDROP_MAX_ROWS, Math.max(TABLE_BACKDROP_MIN_ROWS, Math.ceil(tableBodyViewportHeight / rowHeight) + 2)),
+  )
+  const defaultCardSkeletonCount = Math.min(
+    CARD_SKELETON_MAX_COUNT,
+    Math.max(CARD_SKELETON_MIN_COUNT, Math.ceil(viewportHeight / (CARD_SKELETON_ESTIMATE_HEIGHT + CARD_GAP)) + 1),
+  )
+  const loadingCardSkeletonCount =
+    skeletonRowCount !== undefined && Number.isFinite(skeletonRowCount) ? Math.max(0, Math.floor(skeletonRowCount)) : defaultCardSkeletonCount
+  const backdropCardSkeletonCount = Math.min(
+    rows.length,
+    Math.min(CARD_SKELETON_MAX_COUNT, Math.max(6, Math.ceil(viewportHeight / (CARD_SKELETON_ESTIMATE_HEIGHT + CARD_GAP)) + 1)),
+  )
   const activeFindPerChunk = rowsPerChunk ?? (isCardMode ? CARD_ROWS_PER_CHUNK : DEFAULT_ROWS_PER_CHUNK)
   const activeRowHeight = isCardMode ? CARD_ESTIMATE_HEIGHT : rowHeight
   const activeRowTop = isCardMode ? 0 : headerHeight
@@ -697,8 +788,8 @@ export function VirtualGridTable<TData extends object>({
   const viewFirst = activeVirtualItems.length ? activeVirtualItems[0].index : 0
   const viewLast = activeVirtualItems.length ? activeVirtualItems[activeVirtualItems.length - 1].index : -1
   const viewBands = useMemo(
-    () => bandsOfRows(viewFirst, viewLast, rows.length, activeFindPerChunk),
-    [viewFirst, viewLast, rows.length, activeFindPerChunk],
+    () => (isLoading ? [] : bandsOfRows(viewFirst, viewLast, rows.length, activeFindPerChunk)),
+    [isLoading, viewFirst, viewLast, rows.length, activeFindPerChunk],
   )
   // In table mode, real rows in view draw visible and sticky columns while the index keeps omitted columns.
   // In card mode, every mounted card draws all populated columns, so realCells is null.
@@ -709,7 +800,7 @@ export function VirtualGridTable<TData extends object>({
     [findEnabled, isTableMode, allColumnsRendered, renderKey], // eslint-disable-line react-hooks/exhaustive-deps
   )
   const { find: findCore, realBands, pin } = useFindIndex(tableInnerRef, {
-    enabled: findEnabled,
+    enabled: findEnabled && !isLoading,
     realCells,
     rowCount: rows.length,
     rowHeight: activeRowHeight,
@@ -973,11 +1064,11 @@ export function VirtualGridTable<TData extends object>({
         gridTemplateColumns: `${edgeGutter}px ${leftPad}px ${tracks.join(' ')} ${rightPad}px ${edgeGutter}px`,
         renderCells: (render: (index: number) => ReactNode): ReactNode[] =>
           indices.flatMap((index, position) =>
-            gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" />, render(index)] : [render(index)],
+            gapBefore(position) > 0 ? [<div key={`gap-${index}`} aria-hidden="true" ref={setInertRef} />, render(index)] : [render(index)],
           ),
       }
     },
-    [colStarts, visibleColumns, totalColWidth, edgeGutter, trackForIndex],
+    [colStarts, visibleColumns, totalColWidth, edgeGutter, trackForIndex, setInertRef],
   )
 
   const viewLayout = useMemo(() => layoutOf(renderIndices), [layoutOf, renderIndices])
@@ -1005,9 +1096,121 @@ export function VirtualGridTable<TData extends object>({
     }
   }, [autoScrollX, autoScrollXTrigger, resolvedDisplayMode])
 
+  const renderSkeletonCellContent = (meta: ColumnMeta, rowSeed: number, colIndex: number): ReactNode => {
+    const variant = resolveSkeletonVariant(meta)
+    if (variant === 'user') {
+      return (
+        <span className="skeleton-user-cell" aria-hidden="true" ref={setInertRef}>
+          <span className="skeleton-bone skeleton-avatar" aria-hidden="true" ref={setInertRef} />
+          <span className="skeleton-user-lines" aria-hidden="true" ref={setInertRef}>
+            <span
+              className="skeleton-bone skeleton-bar skeleton-bar-primary"
+              style={{ width: pickSkeletonWidth(USER_PRIMARY_WIDTHS, rowSeed, colIndex) }}
+              aria-hidden="true"
+              ref={setInertRef}
+            />
+            <span
+              className="skeleton-bone skeleton-bar skeleton-bar-secondary"
+              style={{ width: pickSkeletonWidth(USER_SECONDARY_WIDTHS, rowSeed, colIndex + 1) }}
+              aria-hidden="true"
+              ref={setInertRef}
+            />
+          </span>
+        </span>
+      )
+    }
+    if (variant === 'pill') {
+      return (
+        <span
+          className="skeleton-bone skeleton-pill"
+          style={{ width: pickSkeletonWidth(PILL_SKELETON_WIDTHS, rowSeed, colIndex) }}
+          aria-hidden="true"
+          ref={setInertRef}
+        />
+      )
+    }
+    if (variant === 'numeric') {
+      return (
+        <span
+          className="skeleton-bone skeleton-bar skeleton-bar-numeric"
+          style={{ width: pickSkeletonWidth(NUMERIC_SKELETON_WIDTHS, rowSeed, colIndex) }}
+          aria-hidden="true"
+          ref={setInertRef}
+        />
+      )
+    }
+    return (
+      <span
+        className="skeleton-bone skeleton-bar"
+        style={{ width: pickSkeletonWidth(TEXT_SKELETON_WIDTHS, rowSeed, colIndex) }}
+        aria-hidden="true"
+        ref={setInertRef}
+      />
+    )
+  }
+
+  const renderSkeletonTableRow = (
+    rowSeed: number,
+    layout: ReturnType<typeof layoutOf>,
+    key: string,
+    options?: { dataRow?: number; isLastRow?: boolean; isUnloaded?: boolean },
+  ): ReactNode => {
+    return (
+      <div
+        key={key}
+        data-row={options?.dataRow}
+        data-skeleton-row="true"
+        className={`grid-row body-row row-user skeleton-row${options?.isUnloaded ? ' skeleton-row-unloaded' : ''}${
+          options?.isLastRow ? ' is-last-row' : ''
+        }`}
+        style={{ gridTemplateColumns: layout.gridTemplateColumns, height: rowHeight }}
+        aria-hidden="true"
+        ref={setInertRef}
+      >
+        <div className="edge-col edge-start sticky-edge sticky-edge-start" aria-hidden="true" ref={setInertRef} />
+        <div aria-hidden="true" ref={setInertRef} />
+
+        {layout.renderCells((index) => {
+          const column = visibleColumns[index]
+          const meta = (column.columnDef.meta ?? {}) as ColumnMeta
+          const numericClass = meta.numeric ? ' cell-numeric' : ''
+          const stickyClass = meta.sticky ? ' sticky-col' : ''
+          const leftShadowClass = meta.sticky && index === lastLeftStickyIndex ? ' sticky-col-shadow-left' : ''
+          const resizeHighlightClass = column.id === highlightedResizeColumnId ? ' col-resize-highlight' : ''
+          const stickyLeft = stickyLeftById.get(column.id) ?? 0
+
+          return (
+            <div
+              key={`${key}-col-${column.id}`}
+              data-col={options?.dataRow !== undefined ? index : undefined}
+              className={`skeleton-td${numericClass}${stickyClass}${leftShadowClass}${resizeHighlightClass}`}
+              style={stickyStyle(stickyLeft)}
+              aria-hidden="true"
+              ref={setInertRef}
+            >
+              <span className="sticky-surface" aria-hidden="true" ref={setInertRef}>
+                {renderSkeletonCellContent(meta, rowSeed, index)}
+              </span>
+            </div>
+          )
+        })}
+
+        <div aria-hidden="true" ref={setInertRef} />
+        <div className="edge-col edge-end sticky-edge sticky-edge-end" aria-hidden="true" ref={setInertRef} />
+      </div>
+    )
+  }
+
   const renderBodyRow = (rowIndex: number, allColumns = false): ReactNode => {
     const layout = allColumns ? (fullLayout ?? layoutOf(allIndices)) : viewLayout
     const row = rows[rowIndex]
+    if (isRowLoaded && !isRowLoaded(rowIndex)) {
+      return renderSkeletonTableRow(rowIndex, layout, row.id, {
+        dataRow: rowIndex,
+        isLastRow: rowIndex === rows.length - 1,
+        isUnloaded: true,
+      })
+    }
     const cells = row.getVisibleCells()
     const cellsByColumnId = new Map(cells.map((cell) => [cell.column.id, cell]))
 
@@ -1111,16 +1314,88 @@ export function VirtualGridTable<TData extends object>({
       return true
     }
 
+    const skeletonCardColumns = visibleColumns.slice(0, CARD_SKELETON_MAX_FIELDS)
+    const skeletonFieldCount = Math.max(3, skeletonCardColumns.length)
+
+    const renderSkeletonCard = (
+      rowSeed: number,
+      key: string,
+      options?: { dataRow?: number; start?: number },
+    ): ReactNode => {
+      const isPositioned = options?.start !== undefined
+      const attachRef = (el: HTMLElement | null) => {
+        setInertRef(el)
+        if (isPositioned) {
+          cardItemVirtualizer.measureElement(el)
+        }
+      }
+      return (
+        <article
+          key={key}
+          ref={attachRef}
+          data-index={options?.dataRow}
+          data-row={options?.dataRow}
+          data-skeleton-card="true"
+          className={`card-skeleton-item${isPositioned ? ' card-skeleton-virtual-item' : ''}`}
+          style={isPositioned ? { transform: `translateY(${options.start}px)` } : undefined}
+          aria-hidden="true"
+        >
+          <div className="card-details" aria-hidden="true" ref={setInertRef}>
+            {Array.from({ length: skeletonFieldCount }, (_, fieldIdx) => {
+              const column = skeletonCardColumns[fieldIdx]
+              const meta = ((column?.columnDef.meta ?? {}) as ColumnMeta)
+              const variant = resolveSkeletonVariant(meta)
+              return (
+                <div
+                  key={`${key}-f-${fieldIdx}`}
+                  className={`card-skeleton-field${meta.numeric ? ' card-field-numeric' : ''}`}
+                  aria-hidden="true"
+                  ref={setInertRef}
+                >
+                  <span
+                    className="skeleton-bone skeleton-card-label"
+                    style={{ width: pickSkeletonWidth(CARD_LABEL_WIDTHS, rowSeed, fieldIdx) }}
+                    aria-hidden="true"
+                    ref={setInertRef}
+                  />
+                  {variant === 'pill' ? (
+                    <span
+                      className="skeleton-bone skeleton-pill skeleton-card-pill"
+                      style={{ width: pickSkeletonWidth(PILL_SKELETON_WIDTHS, rowSeed, fieldIdx) }}
+                      aria-hidden="true"
+                      ref={setInertRef}
+                    />
+                  ) : (
+                    <span
+                      className="skeleton-bone skeleton-card-value"
+                      style={{
+                        width: pickSkeletonWidth(variant === 'numeric' ? NUMERIC_SKELETON_WIDTHS : TEXT_SKELETON_WIDTHS, rowSeed, fieldIdx),
+                      }}
+                      aria-hidden="true"
+                      ref={setInertRef}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </article>
+      )
+    }
+
     const renderCardItem = (rowIndex: number, explicitStart?: number): ReactNode => {
       const row = rows[rowIndex]
       if (!row) {
         return null
       }
+      const start =
+        explicitStart ?? cardItemVirtualizer.measurementsCache[rowIndex]?.start ?? rowIndex * (CARD_ESTIMATE_HEIGHT + CARD_GAP)
+      if (isRowLoaded && !isRowLoaded(rowIndex)) {
+        return renderSkeletonCard(rowIndex, `card-${row.id}`, { dataRow: rowIndex, start })
+      }
       const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
       const cellsByColumnId = new Map(row.getVisibleCells().map((cell) => [cell.column.id, cell]))
       const rowCells = findEnabled ? getRowCells(rowIndex) : null
-      const start =
-        explicitStart ?? cardItemVirtualizer.measurementsCache[rowIndex]?.start ?? rowIndex * (CARD_ESTIMATE_HEIGHT + CARD_GAP)
 
       return (
         <article
@@ -1176,29 +1451,60 @@ export function VirtualGridTable<TData extends object>({
     }
 
     const cardTotalHeight = Math.max(cardItemVirtualizer.getTotalSize(), rows.length > 0 ? activeRowHeight : 0)
+    const mountedCardCover =
+      !isLoading && virtualCardItems.length > 0
+        ? {
+            top: Math.max(0, virtualCardItems[0].start - CARD_GAP),
+            height: Math.max(
+              0,
+              virtualCardItems[virtualCardItems.length - 1].end - virtualCardItems[0].start + CARD_GAP * 2,
+            ),
+          }
+        : null
 
     return (
       <div className="card-wrap" ref={tableContainerRef}>
         {headerProbeContainer}
-        <div
-          className={`card-groups-virtual${findEnabled ? ' is-native-find' : ''}`}
-          ref={tableInnerRef}
-          style={{ height: `${cardTotalHeight}px` }}
-        >
-          {findEnabled ? (
-            <BandPortals
-              find={findCore}
-              bands={realBands}
-              rowCount={rows.length}
-              rowHeight={activeRowHeight}
-              rowTop={0}
-              rowsPerChunk={activeFindPerChunk}
-              render={(_band, first, end) => Array.from({ length: end - first }, (_, j) => renderCardItem(first + j))}
-            />
-          ) : (
-            virtualCardItems.map((virtualItem) => renderCardItem(virtualItem.index, virtualItem.start))
-          )}
-        </div>
+        {isLoading ? (
+          <div className="card-skeleton-loading" data-skeleton-loading="true" aria-hidden="true" ref={setInertRef}>
+            {Array.from({ length: loadingCardSkeletonCount }, (_, i) => renderSkeletonCard(i, `card-loading-${i}`))}
+          </div>
+        ) : (
+          <div
+            className={`card-groups-virtual${findEnabled ? ' is-native-find' : ''}`}
+            ref={tableInnerRef}
+            style={{ height: `${cardTotalHeight}px` }}
+          >
+            {backdropCardSkeletonCount > 0 ? (
+              <div className="card-skeleton-track" data-skeleton-backdrop="card" aria-hidden="true" ref={setInertRef}>
+                <div className="card-skeleton-sticky" aria-hidden="true" ref={setInertRef}>
+                  {Array.from({ length: backdropCardSkeletonCount }, (_, i) => renderSkeletonCard(i, `card-backdrop-${i}`))}
+                </div>
+              </div>
+            ) : null}
+            {mountedCardCover ? (
+              <div
+                className="card-mounted-cover"
+                style={{ top: `${mountedCardCover.top}px`, height: `${mountedCardCover.height}px` }}
+                aria-hidden="true"
+                ref={setInertRef}
+              />
+            ) : null}
+            {findEnabled ? (
+              <BandPortals
+                find={findCore}
+                bands={realBands}
+                rowCount={rows.length}
+                rowHeight={activeRowHeight}
+                rowTop={0}
+                rowsPerChunk={activeFindPerChunk}
+                render={(_band, first, end) => Array.from({ length: end - first }, (_, j) => renderCardItem(first + j))}
+              />
+            ) : (
+              virtualCardItems.map((virtualItem) => renderCardItem(virtualItem.index, virtualItem.start))
+            )}
+          </div>
+        )}
       </div>
     )
   }
@@ -1218,7 +1524,7 @@ export function VirtualGridTable<TData extends object>({
             width: `max(${totalColWidth + edgeGutter * 2}px, 100%)`,
             '--row-height': `${rowHeight}px`,
             '--header-height': `${headerHeight}px`,
-            ...(findEnabled ? { height: headerHeight + rows.length * rowHeight } : null),
+            ...(findEnabled && !isLoading ? { height: headerHeight + rows.length * rowHeight } : null),
           } as CSSProperties
         }
       >
@@ -1314,7 +1620,7 @@ export function VirtualGridTable<TData extends object>({
           </div>
         ))}
 
-        {hasActiveStickySubheader && activeStickySubheaderRow && overlayCellsByColumnId ? (
+        {!isLoading && hasActiveStickySubheader && activeStickySubheaderRow && overlayCellsByColumnId ? (
           // Keep interactive controls (such as group toggles) clickable while duplicate text is marked inert in useLayoutEffect.
           <div className="department-sticky-overlay" ref={stickyOverlayRef} style={{ top: headerHeight }}>
             <div className="grid-row body-row row-department is-vertically-sticky top-sticky-shadow" style={{ gridTemplateColumns, height: rowHeight }}>
@@ -1359,23 +1665,45 @@ export function VirtualGridTable<TData extends object>({
           </div>
         ) : null}
 
-        {topSpacer > 0 ? <div style={{ height: `${topSpacer}px` }} aria-hidden="true" /> : null}
-
-        {findEnabled ? (
-          <BandPortals
-            find={findCore}
-            bands={realBands}
-            rowCount={rows.length}
-            rowHeight={rowHeight}
-            rowTop={headerHeight}
-            rowsPerChunk={activeFindPerChunk}
-            render={(band, first, end) => Array.from({ length: end - first }, (_, j) => renderBodyRow(first + j, band === pin))}
-          />
+        {isLoading ? (
+          <div className="table-skeleton-loading" data-skeleton-loading="true" aria-hidden="true" ref={setInertRef}>
+            {Array.from({ length: loadingTableSkeletonCount }, (_, i) =>
+              renderSkeletonTableRow(i, viewLayout, `table-loading-${i}`, {
+                isLastRow: i === loadingTableSkeletonCount - 1,
+              }),
+            )}
+          </div>
         ) : (
-          virtualRows.map((virtualRow) => renderBodyRow(virtualRow.index))
-        )}
+          <>
+            {backdropTableSkeletonCount > 0 ? (
+              <div className="table-skeleton-track" data-skeleton-backdrop="table" aria-hidden="true" ref={setInertRef}>
+                <div className="table-skeleton-sticky" aria-hidden="true" ref={setInertRef}>
+                  {Array.from({ length: backdropTableSkeletonCount }, (_, i) =>
+                    renderSkeletonTableRow(i, viewLayout, `table-backdrop-${i}`),
+                  )}
+                </div>
+              </div>
+            ) : null}
 
-        {bottomSpacer > 0 ? <div style={{ height: `${bottomSpacer}px` }} aria-hidden="true" /> : null}
+            {topSpacer > 0 ? <div style={{ height: `${topSpacer}px` }} aria-hidden="true" /> : null}
+
+            {findEnabled ? (
+              <BandPortals
+                find={findCore}
+                bands={realBands}
+                rowCount={rows.length}
+                rowHeight={rowHeight}
+                rowTop={headerHeight}
+                rowsPerChunk={activeFindPerChunk}
+                render={(band, first, end) => Array.from({ length: end - first }, (_, j) => renderBodyRow(first + j, band === pin))}
+              />
+            ) : (
+              virtualRows.map((virtualRow) => renderBodyRow(virtualRow.index))
+            )}
+
+            {bottomSpacer > 0 ? <div style={{ height: `${bottomSpacer}px` }} aria-hidden="true" /> : null}
+          </>
+        )}
       </div>
 
       <div className="footer-shadow-sentinel" aria-hidden="true" />
