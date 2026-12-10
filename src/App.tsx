@@ -546,11 +546,18 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
     if (!shouldDeferHydration || hydrated?.rowCount === rowCount) {
       return
     }
+    let timer: ReturnType<typeof setTimeout> | null = null
     const frame = requestAnimationFrame(() => {
-      setHydrated({ rowCount, records: generateData(rowCount) })
+      timer = setTimeout(() => {
+        timer = null
+        setHydrated({ rowCount, records: generateData(rowCount) })
+      }, 0)
     })
     return () => {
       cancelAnimationFrame(frame)
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
     }
   }, [shouldDeferHydration, rowCount, hydrated])
 

@@ -145,18 +145,28 @@ describe('App cell parity and highlightText', () => {
     expect(el.querySelectorAll('[data-row]')).toHaveLength(0)
   })
 
-  it('shows skeleton rows on first frame and hydrates data on the next animation frame when deferInitialLoad is enabled', async () => {
+  it('yields a paint frame for skeleton rows and hydrates data in the follow-up macrotask when deferInitialLoad is enabled', async () => {
     render(<App rowCount={100} deferInitialLoad />)
 
     expect(el.querySelector('[data-skeleton-loading="true"]')).not.toBeNull()
+    expect(el.querySelector('.table-wrap')?.getAttribute('aria-busy')).toBe('true')
     expect(el.querySelector('.header-row')).not.toBeNull()
     expect(el.querySelector('.users-count')?.textContent).toBe('Loading...')
 
+    // After the first animation frame (before the follow-up macrotask), skeleton remains visible so the browser can paint.
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
     })
+    expect(el.querySelector('[data-skeleton-loading="true"]')).not.toBeNull()
+    expect(el.querySelector('.users-count')?.textContent).toBe('Loading...')
+
+    // Once the post-paint macrotask runs, records hydrate cleanly.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
 
     expect(el.querySelector('[data-skeleton-loading="true"]')).toBeNull()
+    expect(el.querySelector('.table-wrap')?.hasAttribute('aria-busy')).toBe(false)
     expect(el.querySelector('.users-count')?.textContent).toBe('100')
     expect(el.querySelectorAll('[data-row]').length).toBeGreaterThan(0)
     const findTest = (window as unknown as { findTest?: FindTestGlobal }).findTest
