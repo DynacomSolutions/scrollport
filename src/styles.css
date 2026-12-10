@@ -40,6 +40,9 @@
   --sticky-shadow: rgba(0, 0, 0, 0.65);
   --mark-bg: rgba(232, 65, 74, 0.28);
   --mark-fg: var(--fg);
+  --skeleton-base: rgba(255, 255, 255, 0.065);
+  --skeleton-highlight: rgba(255, 255, 255, 0.145);
+  --skeleton-border: rgba(255, 255, 255, 0.06);
 
   --font: 'Montserrat', system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -91,6 +94,9 @@
   --sticky-shadow: rgba(0, 0, 0, 0.14);
   --mark-bg: rgba(232, 65, 74, 0.18);
   --mark-fg: var(--fg);
+  --skeleton-base: rgba(0, 0, 0, 0.065);
+  --skeleton-highlight: rgba(0, 0, 0, 0.135);
+  --skeleton-border: rgba(0, 0, 0, 0.07);
 }
 
 @supports (background: oklch(from #e8414a calc(l - 0.05) c h)) {
@@ -427,6 +433,11 @@ body {
   position: relative;
 }
 
+.table-inner > [data-sp-rows],
+.table-inner > [data-sp-band-fallback] {
+  z-index: 1;
+}
+
 .card-wrap {
   position: relative;
   width: 100%;
@@ -453,13 +464,14 @@ body {
 }
 
 .card-groups-virtual > [data-sp-rows],
-.card-groups-virtual > div:not([data-sp-chunk]) {
+.card-groups-virtual > div:not([data-sp-chunk]):not(.card-skeleton-track):not(.card-mounted-cover) {
   position: absolute;
   left: 0;
   top: 0 !important;
   width: 100% !important;
   min-width: 100%;
   height: 0;
+  z-index: 2;
 }
 
 .card-group-virtual-item,
@@ -467,6 +479,7 @@ body {
   position: absolute;
   left: 0.8rem;
   right: 0.8rem;
+  z-index: 2;
 }
 
 .card-subcard.card-virtual-item {
@@ -621,6 +634,7 @@ body {
 }
 
 .body-row {
+  z-index: 1;
   border-bottom: 1px solid var(--border);
 }
 
@@ -829,11 +843,13 @@ body {
   justify-content: space-between;
 }
 
-.td .sticky-surface {
+.td .sticky-surface,
+.skeleton-td .sticky-surface {
   justify-content: flex-start;
 }
 
-.td.cell-numeric .sticky-surface {
+.td.cell-numeric .sticky-surface,
+.skeleton-td.cell-numeric .sticky-surface {
   justify-content: flex-end;
 }
 
@@ -1383,6 +1399,210 @@ body {
   color: var(--muted);
 }
 
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.table-skeleton-track {
+  position: absolute;
+  top: var(--header-height, 46px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: clip;
+}
+
+.table-skeleton-sticky {
+  position: sticky;
+  top: var(--header-height, 46px);
+  max-height: 100%;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.table-skeleton-loading {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.skeleton-row {
+  pointer-events: none;
+}
+
+.skeleton-row:hover {
+  --row-bg: var(--row-user-bg);
+}
+
+.skeleton-td {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  padding: 0 1.05rem;
+  overflow: hidden;
+  background: var(--row-bg, var(--bg));
+}
+
+.skeleton-td.sticky-col {
+  position: sticky;
+  left: var(--sticky-left, 0px);
+  z-index: 24;
+  overflow: visible;
+}
+
+.skeleton-bone {
+  display: block;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background-color: var(--skeleton-base);
+  background-image: linear-gradient(
+    90deg,
+    var(--skeleton-base) 0%,
+    var(--skeleton-highlight) 50%,
+    var(--skeleton-base) 100%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+.skeleton-bar {
+  height: 11px;
+  max-width: 100%;
+}
+
+.skeleton-bar-numeric {
+  height: 11px;
+}
+
+.skeleton-pill {
+  height: 22px;
+  max-width: 100%;
+  border-radius: var(--pill);
+  border: 1px solid var(--skeleton-border);
+}
+
+.skeleton-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.skeleton-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--skeleton-border);
+}
+
+.skeleton-user-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.skeleton-bar-primary {
+  height: 10px;
+}
+
+.skeleton-bar-secondary {
+  height: 8px;
+  opacity: 0.72;
+}
+
+.card-skeleton-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0.8rem;
+  pointer-events: none;
+}
+
+.card-skeleton-track {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: clip;
+}
+
+.card-skeleton-sticky {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0.8rem;
+  max-height: 100%;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.card-mounted-cover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+.card-skeleton-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.7rem;
+  contain: layout paint style;
+  pointer-events: none;
+}
+
+.card-skeleton-virtual-item {
+  position: absolute;
+  left: 0.8rem;
+  right: 0.8rem;
+  z-index: 2;
+}
+
+.card-skeleton-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.28rem;
+}
+
+.skeleton-card-label {
+  height: 8px;
+  opacity: 0.65;
+}
+
+.skeleton-card-value {
+  height: 12px;
+}
+
+.skeleton-card-pill {
+  height: 20px;
+}
+
+.skeleton-card-user {
+  align-items: center;
+}
+
+.skeleton-card-avatar {
+  border-radius: 9999px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1390,5 +1610,10 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .skeleton-bone {
+    animation: none !important;
+    background-image: none;
   }
 }
