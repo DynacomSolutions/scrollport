@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
   DEFAULT_ROWS_PER_CHUNK,
@@ -312,8 +312,9 @@ export type NativeFindGridProps = {
 }
 
 const GRID_SKELETON_MIN_ROWS = 12
-const GRID_SKELETON_MAX_ROWS = 28
+const GRID_SKELETON_MAX_ROWS = 120
 const GRID_SKELETON_WIDTHS = [68, 52, 76, 60, 82, 48, 72, 58] as const
+const INERT_ATTR = { inert: '' as unknown as boolean }
 
 /**
  * A virtual grid with native find. The rows near the view are real cells that the find bar matches. The text of all
@@ -335,11 +336,6 @@ export function NativeFindGrid(props: NativeFindGridProps) {
   const indent = 8
   const f = useNativeFind({ rowCount, rowHeight, getRowCells: getRow, onFind })
   const [viewportHeight, setViewportHeight] = useState(640)
-  const setInertRef = useCallback((el: HTMLElement | null) => {
-    if (el) {
-      el.setAttribute('inert', '')
-    }
-  }, [])
 
   useLayoutEffect(() => {
     const scroller = f.scrollerRef.current
@@ -366,8 +362,8 @@ export function NativeFindGrid(props: NativeFindGridProps) {
     <div ref={f.scrollerRef} id={id} className={`sp-grid${className ? ` ${className}` : ''}`} style={{ height }}>
       <div ref={f.hostRef} className="sp-host" style={{ height: rowCount * rowHeight, minWidth: columns * columnWidth + indent }}>
         {backdropRowCount > 0 ? (
-          <div className="sp-skeleton-track" data-skeleton-backdrop="grid" aria-hidden="true" ref={setInertRef}>
-            <div className="sp-skeleton-sticky" aria-hidden="true" ref={setInertRef}>
+          <div className="sp-skeleton-track" data-skeleton-backdrop="grid" aria-hidden="true" {...INERT_ATTR}>
+            <div className="sp-skeleton-sticky" aria-hidden="true" {...INERT_ATTR}>
               {Array.from({ length: backdropRowCount }, (_, r) => (
                 <div
                   key={r}
@@ -375,7 +371,7 @@ export function NativeFindGrid(props: NativeFindGridProps) {
                   className={`sp-skeleton-row${r % 2 ? ' sp-skeleton-row-odd' : ''}`}
                   style={{ height: rowHeight }}
                   aria-hidden="true"
-                  ref={setInertRef}
+                  {...INERT_ATTR}
                 >
                   {Array.from({ length: columns }, (_, c) => (
                     <span
@@ -383,13 +379,13 @@ export function NativeFindGrid(props: NativeFindGridProps) {
                       className="sp-skeleton-cell"
                       style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}
                       aria-hidden="true"
-                      ref={setInertRef}
+                      {...INERT_ATTR}
                     >
                       <span
                         className="sp-skeleton-bar"
                         style={{ width: `${GRID_SKELETON_WIDTHS[(r * 7 + c * 3) % GRID_SKELETON_WIDTHS.length]}%` }}
                         aria-hidden="true"
-                        ref={setInertRef}
+                        {...INERT_ATTR}
                       />
                     </span>
                   ))}

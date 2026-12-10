@@ -101,7 +101,7 @@ describe('NativeFindGrid', () => {
     expect(backdrop).not.toBeNull()
     const skeletonRows = backdrop.querySelectorAll('[data-skeleton-row="true"]')
     expect(skeletonRows.length).toBeGreaterThanOrEqual(12)
-    expect(skeletonRows.length).toBeLessThanOrEqual(28)
+    expect(skeletonRows.length).toBeLessThanOrEqual(120)
 
     for (const node of [backdrop, ...Array.from(backdrop.querySelectorAll('*'))]) {
       expect(node.getAttribute('aria-hidden')).toBe('true')
@@ -117,6 +117,22 @@ describe('NativeFindGrid', () => {
 
     act(() => root!.render(<NativeFindGrid rowCount={10_000} columns={4} getRow={row} skeletonBackdrop={false} onFind={(f) => (find = f)} />))
     expect(el.querySelector('[data-skeleton-backdrop="grid"]')).toBeNull()
+  })
+
+  it('scales the NativeFindGrid skeleton backdrop to cover a tall 1,000 px viewport with 20 px rows', () => {
+    const prevClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 1000 })
+    try {
+      render(<NativeFindGrid rowCount={500} columns={4} rowHeight={20} getRow={row} />)
+      const backdropRows = el.querySelectorAll('[data-skeleton-backdrop="grid"] [data-skeleton-row="true"]')
+      expect(backdropRows.length).toBeGreaterThanOrEqual(50)
+    } finally {
+      if (prevClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', prevClientHeight)
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+      }
+    }
   })
 
   describe('useNativeFind', () => {
