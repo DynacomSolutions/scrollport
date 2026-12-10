@@ -94,6 +94,31 @@ describe('NativeFindGrid', () => {
     root = undefined
   })
 
+  it('renders a viewport-bounded inert text-free skeleton backdrop behind virtual rows without affecting audit counts', () => {
+    let find: NativeFind | null = null
+    render(<NativeFindGrid rowCount={10_000} columns={4} getRow={row} onFind={(f) => (find = f)} />)
+    const backdrop = el.querySelector<HTMLElement>('[data-skeleton-backdrop="grid"]')!
+    expect(backdrop).not.toBeNull()
+    const skeletonRows = backdrop.querySelectorAll('[data-skeleton-row="true"]')
+    expect(skeletonRows.length).toBeGreaterThanOrEqual(12)
+    expect(skeletonRows.length).toBeLessThanOrEqual(28)
+
+    for (const node of [backdrop, ...Array.from(backdrop.querySelectorAll('*'))]) {
+      expect(node.getAttribute('aria-hidden')).toBe('true')
+      expect(node.hasAttribute('inert')).toBe(true)
+      for (const child of Array.from(node.childNodes)) {
+        expect(child.nodeType).not.toBe(Node.TEXT_NODE)
+      }
+    }
+    expect(backdrop.textContent).toBe('')
+
+    const audit = find!.audit('id9999')
+    expect(audit).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
+
+    act(() => root!.render(<NativeFindGrid rowCount={10_000} columns={4} getRow={row} skeletonBackdrop={false} onFind={(f) => (find = f)} />))
+    expect(el.querySelector('[data-skeleton-backdrop="grid"]')).toBeNull()
+  })
+
   describe('useNativeFind', () => {
     it('exposes pin and resets it on Escape, Ctrl+F, and Cmd+F in full mode', () => {
       let currentPin = -1

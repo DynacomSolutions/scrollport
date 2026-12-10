@@ -5,6 +5,8 @@
   --sp-stripe: #f0f3f8;
   --sp-active: #ffd966;
   --sp-accent: #1f5fd0;
+  --sp-skeleton-base: rgba(20, 24, 31, 0.08);
+  --sp-skeleton-highlight: rgba(20, 24, 31, 0.16);
   position: relative;
   box-sizing: border-box;
   overflow: auto;
@@ -23,6 +25,8 @@
     --sp-stripe: #222833;
     --sp-active: #7a5c00;
     --sp-accent: #6ea4ff;
+    --sp-skeleton-base: rgba(255, 255, 255, 0.07);
+    --sp-skeleton-highlight: rgba(255, 255, 255, 0.15);
   }
 }
 
@@ -30,11 +34,17 @@
   position: relative;
 }
 
+.sp-host > [data-sp-rows],
+.sp-host > [data-sp-band-fallback] {
+  z-index: 1;
+}
+
 /* A real row: one text cell per column, at the same x as the tab stops of the hidden index. */
 .sp-row {
   position: relative;
   display: flex;
   box-sizing: border-box;
+  background: var(--sp-bg);
   border-bottom: 1px solid var(--sp-line);
   white-space: pre;
 }
@@ -48,5 +58,75 @@
 
 .sp-row-odd {
   background: var(--sp-stripe);
+}
+
+@keyframes sp-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.sp-skeleton-track {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: clip;
+}
+
+.sp-skeleton-sticky {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.sp-skeleton-row {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  background: var(--sp-bg);
+  border-bottom: 1px solid var(--sp-line);
+  pointer-events: none;
+}
+
+.sp-skeleton-row-odd {
+  background: var(--sp-stripe);
+}
+
+.sp-skeleton-cell {
+  display: flex;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: 100%;
+  padding-right: 14px;
+  overflow: hidden;
+}
+
+.sp-skeleton-bar {
+  display: block;
+  height: 10px;
+  border-radius: 4px;
+  background-color: var(--sp-skeleton-base);
+  background-image: linear-gradient(
+    90deg,
+    var(--sp-skeleton-base) 0%,
+    var(--sp-skeleton-highlight) 50%,
+    var(--sp-skeleton-base) 100%
+  );
+  background-size: 200% 100%;
+  animation: sp-skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-skeleton-bar {
+    animation: none;
+    background-image: none;
+  }
 }
 

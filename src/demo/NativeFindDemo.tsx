@@ -36,7 +36,7 @@ export default function NativeFindDemo() {
           Then press Ctrl+F and Ctrl+V.
         </p>
       </section>
-      <NativeFindGrid id="grid" rowCount={ROW_COUNT} columns={COLUMNS} getRow={getRow} onFind={publish} />
+      <NativeFindGrid id="grid" rowCount={ROW_COUNT} columns={COLUMNS} getRow={getRow} onFind={publish} skeletonBackdrop />
       <ZebraControl />
     </main>
   )

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
   DEFAULT_ROWS_PER_CHUNK,
@@ -201,7 +201,11 @@ export function BandPortals({
         if (first >= end) return null
         if (find && k < find.chunkCount) return createPortal(render(k, first, end), find.bandHost(k), String(k))
         return (
-          <div key={k} style={{ position: 'absolute', left: 0, top: rowTop + first * rowHeight, minWidth: '100%', width: 'max-content' }}>
+          <div
+            key={k}
+            data-sp-band-fallback={k}
+            style={{ position: 'absolute', left: 0, top: rowTop + first * rowHeight, minWidth: '100%', width: 'max-content', zIndex: 1 }}
+          >
             {render(k, first, end)}
           </div>
         )
@@ -303,19 +307,97 @@ export type NativeFindGridProps = {
   className?: string
   /** Called with the core object when it is ready, and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
+  /** Render a viewport-bounded shimmering skeleton backdrop behind virtual rows during fast scrolling. Default true. */
+  skeletonBackdrop?: boolean
 }
+
+const GRID_SKELETON_MIN_ROWS = 12
+const GRID_SKELETON_MAX_ROWS = 28
+const GRID_SKELETON_WIDTHS = [68, 52, 76, 60, 82, 48, 72, 58] as const
 
 /**
  * A virtual grid with native find. The rows near the view are real cells that the find bar matches. The text of all
  * other rows is the hidden index.
  */
 export function NativeFindGrid(props: NativeFindGridProps) {
-  const { rowCount, columns, getRow, rowHeight = 32, columnWidth = 120, height = 'min(960px, 60vh)', id, className, onFind } = props
+  const {
+    rowCount,
+    columns,
+    getRow,
+    rowHeight = 32,
+    columnWidth = 120,
+    height = 'min(960px, 60vh)',
+    id,
+    className,
+    onFind,
+    skeletonBackdrop = true,
+  } = props
   const indent = 8
   const f = useNativeFind({ rowCount, rowHeight, getRowCells: getRow, onFind })
+  const [viewportHeight, setViewportHeight] = useState(640)
+  const setInertRef = useCallback((el: HTMLElement | null) => {
+    if (el) {
+      el.setAttribute('inert', '')
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const scroller = f.scrollerRef.current
+    if (!scroller) return
+    const measure = () => {
+      const measured = Math.round(scroller.clientHeight || scroller.offsetHeight || scroller.getBoundingClientRect().height)
+      if (measured > 0) {
+        setViewportHeight((prev) => (prev === measured ? prev : measured))
+      }
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [f.scrollerRef])
+
+  const backdropRowCount =
+    skeletonBackdrop && rowCount > 0
+      ? Math.min(rowCount, Math.min(GRID_SKELETON_MAX_ROWS, Math.max(GRID_SKELETON_MIN_ROWS, Math.ceil(viewportHeight / rowHeight) + 2)))
+      : 0
+
   return (
     <div ref={f.scrollerRef} id={id} className={`sp-grid${className ? ` ${className}` : ''}`} style={{ height }}>
       <div ref={f.hostRef} className="sp-host" style={{ height: rowCount * rowHeight, minWidth: columns * columnWidth + indent }}>
+        {backdropRowCount > 0 ? (
+          <div className="sp-skeleton-track" data-skeleton-backdrop="grid" aria-hidden="true" ref={setInertRef}>
+            <div className="sp-skeleton-sticky" aria-hidden="true" ref={setInertRef}>
+              {Array.from({ length: backdropRowCount }, (_, r) => (
+                <div
+                  key={r}
+                  data-skeleton-row="true"
+                  className={`sp-skeleton-row${r % 2 ? ' sp-skeleton-row-odd' : ''}`}
+                  style={{ height: rowHeight }}
+                  aria-hidden="true"
+                  ref={setInertRef}
+                >
+                  {Array.from({ length: columns }, (_, c) => (
+                    <span
+                      key={c}
+                      className="sp-skeleton-cell"
+                      style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}
+                      aria-hidden="true"
+                      ref={setInertRef}
+                    >
+                      <span
+                        className="sp-skeleton-bar"
+                        style={{ width: `${GRID_SKELETON_WIDTHS[(r * 7 + c * 3) % GRID_SKELETON_WIDTHS.length]}%` }}
+                        aria-hidden="true"
+                        ref={setInertRef}
+                      />
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <BandPortals
           find={f.find}
           bands={f.realBands}

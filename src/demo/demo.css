@@ -35,6 +35,11 @@ body {
   font-size: 13px;
 }
 
+.demo .sp-grid {
+  --sp-skeleton-base: rgba(20, 24, 31, 0.08);
+  --sp-skeleton-highlight: rgba(20, 24, 31, 0.16);
+}
+
 @media (prefers-color-scheme: dark) {
   body {
     background: #12151a;
@@ -49,5 +54,10 @@ body {
 
   .demo-note {
     color: #9aa4b2;
+  }
+
+  .demo .sp-grid {
+    --sp-skeleton-base: rgba(255, 255, 255, 0.075);
+    --sp-skeleton-highlight: rgba(255, 255, 255, 0.16);
   }
 }
