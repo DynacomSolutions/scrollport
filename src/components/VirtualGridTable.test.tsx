@@ -29,6 +29,7 @@ const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
 
 let cellRenders = 0
 let mockViewportWidth = 1000
+let mockViewportHeight = 640
 
 const columns: ColumnDef<Person>[] = [
   {
@@ -187,15 +188,15 @@ describe('VirtualGridTable with native find', () => {
       })
     }
     // jsdom draws nothing: give the scroller a mock viewport size so the virtualizer renders visible bands.
-    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 640 })
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => mockViewportHeight })
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => mockViewportWidth })
     Element.prototype.getBoundingClientRect = () => ({
       width: mockViewportWidth,
-      height: 640,
+      height: mockViewportHeight,
       top: 0,
       left: 0,
       right: mockViewportWidth,
-      bottom: 640,
+      bottom: mockViewportHeight,
       x: 0,
       y: 0,
       toJSON() {},
@@ -204,6 +205,7 @@ describe('VirtualGridTable with native find', () => {
 
   afterEach(() => {
     mockViewportWidth = 1000
+    mockViewportHeight = 640
     act(() => root?.unmount())
     el.remove()
     window.localStorage?.clear()
@@ -1748,24 +1750,50 @@ describe('VirtualGridTable with native find', () => {
     })
 
     it('renders bounded inert text-free skeleton cards in card mode when isLoading is true', () => {
+      const cardColumns: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: 'Name',
+          size: 200,
+          meta: { skeleton: 'user' } as ColumnMeta<Person>,
+        },
+        {
+          accessorKey: 'score',
+          header: 'Score',
+          size: 100,
+          meta: { numeric: true } as ColumnMeta<Person>,
+        },
+        {
+          accessorKey: 'city',
+          header: 'Status',
+          size: 140,
+          meta: { skeleton: 'pill' } as ColumnMeta<Person>,
+        },
+      ]
       render(
         <VirtualGridTable<Person>
           tableId="loading-cards"
           data={[]}
-          columns={columns}
+          columns={cardColumns}
           displayMode="card"
           isLoading
           nativeFind
         />,
       )
 
+      expect(el.querySelector('.card-wrap')?.getAttribute('aria-busy')).toBe('true')
       const loadingHost = el.querySelector<HTMLElement>('[data-skeleton-loading="true"]')!
       expect(loadingHost).not.toBeNull()
       assertSkeletonSubtreeInertAndTextFree(loadingHost)
 
       const skeletonCards = loadingHost.querySelectorAll<HTMLElement>('[data-skeleton-card="true"]')
       expect(skeletonCards.length).toBeGreaterThanOrEqual(4)
-      expect(skeletonCards.length).toBeLessThanOrEqual(8)
+      expect(skeletonCards.length).toBeLessThanOrEqual(120)
+      expect(loadingHost.querySelector('.skeleton-card-user')).not.toBeNull()
+      expect(loadingHost.querySelector('.skeleton-card-avatar')).not.toBeNull()
+      expect(loadingHost.querySelector('.skeleton-bar-primary')).not.toBeNull()
+      expect(loadingHost.querySelector('.skeleton-bar-secondary')).not.toBeNull()
+      expect(loadingHost.querySelector('.skeleton-card-pill')).not.toBeNull()
       expect(el.querySelectorAll('[data-row]')).toHaveLength(0)
       expect(el.querySelector('[data-skeleton-backdrop]')).toBeNull()
 
@@ -1774,7 +1802,7 @@ describe('VirtualGridTable with native find', () => {
           <VirtualGridTable<Person>
             tableId="loading-cards"
             data={[]}
-            columns={columns}
+            columns={cardColumns}
             displayMode="card"
             isLoading
             skeletonRowCount={3}
@@ -1803,17 +1831,19 @@ describe('VirtualGridTable with native find', () => {
       )
 
       const loadedRow = el.querySelector<HTMLElement>('[data-row="0"]')!
-      const unloadedRow = el.querySelector<HTMLElement>('[data-row="1"]')!
+      const unloadedRow = el.querySelector<HTMLElement>('[data-skeleton-index="1"]')!
       expect(loadedRow).not.toBeNull()
       expect(loadedRow.hasAttribute('data-skeleton-row')).toBe(false)
       expect(loadedRow.textContent).toContain('name0')
 
       expect(unloadedRow).not.toBeNull()
+      expect(unloadedRow.hasAttribute('data-row')).toBe(false)
       expect(unloadedRow.getAttribute('data-skeleton-row')).toBe('true')
       assertSkeletonSubtreeInertAndTextFree(unloadedRow)
 
       // Loaded row matches once; unloaded row (index 7, no substring collisions) produces zero matches and zero audit errors.
-      const unloadedRow7 = el.querySelector<HTMLElement>('[data-row="7"]')!
+      const unloadedRow7 = el.querySelector<HTMLElement>('[data-skeleton-index="7"]')!
+      expect(unloadedRow7.hasAttribute('data-row')).toBe(false)
       expect(unloadedRow7.getAttribute('data-skeleton-row')).toBe('true')
       expect(find!.audit('name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
       expect(find!.audit('name7')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
@@ -1837,9 +1867,10 @@ describe('VirtualGridTable with native find', () => {
       )
 
       const loadedCard = el.querySelector<HTMLElement>('[data-row="0"]')!
-      const unloadedCard = el.querySelector<HTMLElement>('[data-row="1"]')!
+      const unloadedCard = el.querySelector<HTMLElement>('[data-skeleton-index="1"]')!
       expect(loadedCard.hasAttribute('data-skeleton-card')).toBe(false)
       expect(loadedCard.textContent).toContain('name0')
+      expect(unloadedCard.hasAttribute('data-row')).toBe(false)
       expect(unloadedCard.getAttribute('data-skeleton-card')).toBe('true')
       assertSkeletonSubtreeInertAndTextFree(unloadedCard)
       expect(cardFind!.audit('name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
@@ -1856,7 +1887,7 @@ describe('VirtualGridTable with native find', () => {
 
       const backdropRows = tableBackdrop.querySelectorAll('[data-skeleton-row="true"]')
       expect(backdropRows.length).toBeGreaterThanOrEqual(16)
-      expect(backdropRows.length).toBeLessThanOrEqual(24)
+      expect(backdropRows.length).toBeLessThanOrEqual(120)
 
       for (const q of ['name0', 'name4999', 'Oslo', 'pts']) {
         const audit = find().audit(q)
@@ -1885,10 +1916,501 @@ describe('VirtualGridTable with native find', () => {
 
       const backdropCards = cardBackdrop.querySelectorAll('[data-skeleton-card="true"]')
       expect(backdropCards.length).toBeGreaterThanOrEqual(6)
-      expect(backdropCards.length).toBeLessThanOrEqual(8)
+      expect(backdropCards.length).toBeLessThanOrEqual(120)
 
       const cardAudit = cardFind!.audit('name399')
       expect(cardAudit).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
+    })
+
+    it('clears inert and aria-busy when card mode transitions from isLoading to ready and keeps buttons and native Find active', () => {
+      const clicked: string[] = []
+      const interactiveColumns: ColumnDef<Person>[] = [
+        {
+          accessorKey: 'name',
+          header: 'Name',
+          size: 200,
+          meta: { skeleton: 'user', findText: (row) => row.original.name } as ColumnMeta<Person>,
+          cell: ({ row }) => (
+            <button type="button" className="card-action-btn" onClick={() => clicked.push(row.original.name)}>
+              <IndexedText text={row.original.name} />
+            </button>
+          ),
+        },
+        {
+          accessorKey: 'city',
+          header: 'City',
+          size: 140,
+        },
+      ]
+      const dataset: Person[] = [
+        { id: 0, name: 'UniqueCardAlpha', city: 'Oslo', score: 10 },
+        { id: 1, name: 'UniqueCardBravo', city: 'Riga', score: 20 },
+      ]
+      let find: NativeFind | null = null
+
+      render(
+        <VirtualGridTable<Person>
+          tableId="card-loading-to-ready"
+          data={[]}
+          columns={interactiveColumns}
+          displayMode="card"
+          isLoading
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      const cardWrap = el.querySelector<HTMLElement>('.card-wrap')!
+      expect(cardWrap.getAttribute('aria-busy')).toBe('true')
+      expect(el.querySelector('[data-skeleton-loading="true"]')?.hasAttribute('inert')).toBe(true)
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<Person>
+            tableId="card-loading-to-ready"
+            data={dataset}
+            columns={interactiveColumns}
+            displayMode="card"
+            isLoading={false}
+            nativeFind
+            onFind={(f) => (find = f)}
+          />,
+        )
+      })
+
+      expect(cardWrap.hasAttribute('aria-busy')).toBe(false)
+      const liveHost = el.querySelector<HTMLElement>('.card-groups-virtual')!
+      expect(liveHost).not.toBeNull()
+      expect(liveHost.hasAttribute('inert')).toBe(false)
+      expect(liveHost.closest('[inert]')).toBeNull()
+
+      const actionBtn = el.querySelector<HTMLButtonElement>('[data-row="0"] .card-action-btn')!
+      expect(actionBtn).not.toBeNull()
+      expect(actionBtn.closest('[inert]')).toBeNull()
+      act(() => {
+        actionBtn.click()
+      })
+      expect(clicked).toEqual(['UniqueCardAlpha'])
+
+      expect(find).not.toBeNull()
+      expect(find!.audit('UniqueCardAlpha')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        findable: 1,
+        total: 1,
+        realMatches: 1,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+      expect(find!.audit('UniqueCardBravo')).toMatchObject({
+        expected: 1,
+        expectedOccurrences: 1,
+        findable: 1,
+        total: 1,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+    })
+
+    it('sets aria-busy on table-wrap while isLoading is true and clears it when ready', () => {
+      const dataset = people(10)
+      render(
+        <VirtualGridTable<Person>
+          tableId="table-aria-busy"
+          data={[]}
+          columns={columns}
+          displayMode="table"
+          isLoading
+          nativeFind
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      expect(wrap.getAttribute('aria-busy')).toBe('true')
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<Person>
+            tableId="table-aria-busy"
+            data={dataset}
+            columns={columns}
+            displayMode="table"
+            isLoading={false}
+            nativeFind
+          />,
+        )
+      })
+
+      expect(wrap.hasAttribute('aria-busy')).toBe(false)
+    })
+
+    it('mounts a fresh non-inert row and card when isRowLoaded flips from false to true in both nativeFind modes', () => {
+      const dataset: Person[] = [
+        { id: 0, name: 'RowZeroLoaded', city: 'Oslo', score: 10 },
+        { id: 1, name: 'RowOneArrived', city: 'Riga', score: 20 },
+        { id: 2, name: 'RowTwoLoaded', city: 'Oslo', score: 30 },
+      ]
+
+      for (const mode of ['table', 'card'] as const) {
+        for (const useNativeFind of [false, true]) {
+          let find: NativeFind | null = null
+          const clicked: string[] = []
+          const testColumns: ColumnDef<Person>[] = [
+            {
+              accessorKey: 'name',
+              header: 'Name',
+              size: 200,
+              meta: { findText: (row) => row.original.name } as ColumnMeta<Person>,
+              cell: ({ row }) => (
+                <button type="button" className="row-btn" onClick={() => clicked.push(row.original.name)}>
+                  <IndexedText text={row.original.name} />
+                </button>
+              ),
+            },
+            { accessorKey: 'city', header: 'City', size: 140 },
+          ]
+
+          const initiallyLoaded = (index: number) => index !== 1
+          render(
+            <VirtualGridTable<Person>
+              tableId={`flip-${mode}-${useNativeFind}`}
+              data={dataset}
+              columns={testColumns}
+              displayMode={mode}
+              isRowLoaded={initiallyLoaded}
+              nativeFind={useNativeFind}
+              onFind={(f) => (find = f)}
+            />,
+          )
+
+          const skeletonEl = el.querySelector<HTMLElement>('[data-skeleton-index="1"]')!
+          expect(skeletonEl).not.toBeNull()
+          expect(skeletonEl.hasAttribute('inert')).toBe(true)
+          expect(el.querySelector('[data-row="1"]')).toBeNull()
+          if (useNativeFind) {
+            expect(find!.audit('RowOneArrived')).toMatchObject({ expected: 0, total: 0, missing: [], extra: [], corrupt: [] })
+          }
+
+          // Flip row 1 from unloaded to loaded with a new callback reference while row 1 stays mounted.
+          const allLoaded = () => true
+          act(() => {
+            root!.render(
+              <VirtualGridTable<Person>
+                tableId={`flip-${mode}-${useNativeFind}`}
+                data={dataset}
+                columns={testColumns}
+                displayMode={mode}
+                isRowLoaded={allLoaded}
+                nativeFind={useNativeFind}
+                onFind={(f) => (find = f)}
+              />,
+            )
+          })
+
+          const liveEl = el.querySelector<HTMLElement>('[data-row="1"]')!
+          expect(liveEl).not.toBeNull()
+          expect(liveEl).not.toBe(skeletonEl)
+          expect(liveEl.hasAttribute('inert')).toBe(false)
+          expect(liveEl.closest('[inert]')).toBeNull()
+          expect(liveEl.querySelectorAll('[inert]')).toHaveLength(0)
+
+          const btn = liveEl.querySelector<HTMLButtonElement>('.row-btn')!
+          expect(btn).not.toBeNull()
+          expect(btn.closest('[inert]')).toBeNull()
+          act(() => {
+            btn.click()
+          })
+          expect(clicked).toEqual(['RowOneArrived'])
+
+          if (useNativeFind) {
+            expect(find!.audit('RowOneArrived')).toMatchObject({
+              expected: 1,
+              expectedOccurrences: 1,
+              findable: 1,
+              total: 1,
+              realMatches: 1,
+              missing: [],
+              duplicates: [],
+              extra: [],
+              other: [],
+              corrupt: [],
+            })
+          }
+
+          act(() => root!.unmount())
+          el.remove()
+        }
+      }
+    })
+
+    it('suppresses the sticky group overlay while the active group row is unloaded and reveals it once loaded', async () => {
+      const grouped = buildGroupedDataset([
+        { name: 'Engineering', count: 40 },
+        { name: 'Sales', count: 20 },
+      ])
+      const groupUnloaded = (index: number) => index !== 0
+
+      render(
+        <VirtualGridTable<GroupNode>
+          tableId="sticky-unloaded-group"
+          data={grouped}
+          columns={groupColumns}
+          displayMode="table"
+          getRowId={(row) => row.id}
+          getSubRows={(row) => row.subRows}
+          isSubheaderRow={(row) => row.original.rowType === 'department'}
+          canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+          defaultExpanded
+          isRowLoaded={groupUnloaded}
+          nativeFind
+        />,
+      )
+
+      const wrap = el.querySelector<HTMLElement>('.table-wrap')!
+      act(() => {
+        wrap.scrollTop = 120
+        wrap.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+
+      // Active group row 0 is unloaded, so the sticky overlay must not expose its data or toggle.
+      expect(el.querySelector('.department-sticky-overlay')).toBeNull()
+
+      // Once row 0 loads, the sticky overlay appears immediately while scrolled past row 0.
+      const allLoaded = () => true
+      act(() => {
+        root!.render(
+          <VirtualGridTable<GroupNode>
+            tableId="sticky-unloaded-group"
+            data={grouped}
+            columns={groupColumns}
+            displayMode="table"
+            getRowId={(row) => row.id}
+            getSubRows={(row) => row.subRows}
+            isSubheaderRow={(row) => row.original.rowType === 'department'}
+            canSubheaderStick={(row) => row.original.rowType === 'department' && row.getIsExpanded()}
+            defaultExpanded
+            isRowLoaded={allLoaded}
+            nativeFind
+          />,
+        )
+      })
+
+      const overlay = el.querySelector<HTMLElement>('.department-sticky-overlay')
+      expect(overlay).not.toBeNull()
+      expect(overlay!.textContent).toContain('Engineering')
+      expect(overlay!.querySelector('.group-toggle')?.closest('[inert]')).toBeNull()
+    })
+
+    it('keeps unloaded skeleton rows free of text nodes and [data-sp-chunk] descendants in wide tables with omitted columns', () => {
+      mockViewportWidth = 400
+      const colCount = 12
+      const wideCols: ColumnDef<WideRow>[] = Array.from({ length: colCount }, (_, c) => ({
+        id: `c${c}`,
+        header: `Col ${c}`,
+        size: 180,
+        meta: {
+          fixed: true,
+          sticky: c === 0,
+          findText: (row) => row.original.cols[c],
+        } as ColumnMeta<WideRow>,
+        cell: ({ row }) => <IndexedText text={row.original.cols[c]} />,
+      }))
+      const wideRows: WideRow[] = Array.from({ length: 20 }, (_, r) => ({
+        id: r,
+        cols: Array.from({ length: colCount }, (_, c) => `w${r}col${c}end`),
+      }))
+      let find: NativeFind | null = null
+      const isRowLoaded = (index: number) => index !== 1
+
+      render(
+        <VirtualGridTable<WideRow>
+          tableId="wide-unloaded-skeleton"
+          data={wideRows}
+          columns={wideCols}
+          displayMode="table"
+          isRowLoaded={isRowLoaded}
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      // Confirm horizontal virtualisation actually omits columns in this viewport.
+      expect(el.querySelectorAll('[data-row="0"] .td').length).toBeLessThan(colCount)
+
+      // Unloaded row 1 must have no data-row, zero [data-sp-chunk] descendants, and zero text nodes.
+      expect(el.querySelector('[data-row="1"]')).toBeNull()
+      const unloadedSkeleton = el.querySelector<HTMLElement>('[data-skeleton-index="1"]')!
+      expect(unloadedSkeleton).not.toBeNull()
+      expect(unloadedSkeleton.querySelectorAll('[data-sp-chunk]')).toHaveLength(0)
+      assertSkeletonSubtreeInertAndTextFree(unloadedSkeleton)
+
+      // Loaded row omitted column is findable once; unloaded row omitted column produces zero matches.
+      expect(find!.audit('w0col11end')).toMatchObject({
+        expected: 1,
+        total: 1,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+      expect(find!.audit('w1col11end')).toMatchObject({
+        expected: 0,
+        total: 0,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+    })
+
+    it('covers a tall 1,000 px viewport with 20 px rows for default loading and backdrop skeleton counts', () => {
+      mockViewportHeight = 1000
+      const dataset = people(200)
+
+      render(
+        <VirtualGridTable<Person>
+          tableId="tall-viewport-loading"
+          data={[]}
+          columns={columns}
+          displayMode="table"
+          rowHeight={20}
+          isLoading
+          nativeFind
+        />,
+      )
+
+      const loadingRows = el.querySelectorAll('[data-skeleton-loading="true"] [data-skeleton-row="true"]')
+      // 1,000 px viewport minus 20 px header = 980 px body -> ceil(980 / 20) + 1 = 50 rows (full coverage).
+      expect(loadingRows.length).toBeGreaterThanOrEqual(50)
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<Person>
+            tableId="tall-viewport-loading"
+            data={dataset}
+            columns={columns}
+            displayMode="table"
+            rowHeight={20}
+            isLoading={false}
+            nativeFind
+          />,
+        )
+      })
+
+      const backdropRows = el.querySelectorAll('[data-skeleton-backdrop="table"] [data-skeleton-row="true"]')
+      expect(backdropRows.length).toBeGreaterThanOrEqual(50)
+
+      // Tall wide card viewport also scales past the old cap of 8 cards.
+      act(() => root!.unmount())
+      el.remove()
+      mockViewportWidth = 1400
+      render(
+        <VirtualGridTable<Person>
+          tableId="tall-viewport-cards"
+          data={[]}
+          columns={columns}
+          displayMode="card"
+          isLoading
+          nativeFind
+        />,
+      )
+      const loadingCards = el.querySelectorAll('[data-skeleton-loading="true"] [data-skeleton-card="true"]')
+      expect(loadingCards.length).toBeGreaterThanOrEqual(13)
+    })
+
+    it('pins sticky skeleton cells with position: sticky and matching sticky left offsets across loading, unloaded, and backdrop rows', async () => {
+      const fsSpecifier = 'node:fs'
+      const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
+        readFileSync: (path: string, encoding: 'utf8') => string
+      }
+      const stylesCss = fsMod.readFileSync('src/styles.css', 'utf8')
+      const stickyColMatch = /\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
+      const skeletonTdMatch = /\.skeleton-td\s*\{([^}]*)\}/.exec(stylesCss)
+      const stickySkeletonMatch = /\.skeleton-td\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
+      expect(stickyColMatch).not.toBeNull()
+      expect(skeletonTdMatch).not.toBeNull()
+      expect(stickySkeletonMatch).not.toBeNull()
+      expect(stickySkeletonMatch!.index).toBeGreaterThan(skeletonTdMatch!.index)
+      expect(stickySkeletonMatch![1]).toMatch(/position:\s*sticky\b/)
+      expect(stickySkeletonMatch![1]).toMatch(/left:\s*var\(--sticky-left/)
+
+      const styleEl = document.createElement('style')
+      styleEl.textContent = `${stickyColMatch![0]}\n${skeletonTdMatch![0]}\n${stickySkeletonMatch![0]}`
+      document.head.append(styleEl)
+
+      try {
+        const stickyColumns: ColumnDef<Person>[] = [
+          { accessorKey: 'name', header: 'Name', size: 180, meta: { fixed: true, sticky: true } as ColumnMeta<Person> },
+          { accessorKey: 'city', header: 'City', size: 140, meta: { fixed: true, sticky: true } as ColumnMeta<Person> },
+          { accessorKey: 'score', header: 'Score', size: 120, meta: { numeric: true } as ColumnMeta<Person> },
+        ]
+
+        // Loading skeleton rows match header sticky offsets and compute position: sticky.
+        render(
+          <VirtualGridTable<Person>
+            tableId="sticky-skeleton-offsets"
+            data={[]}
+            columns={stickyColumns}
+            displayMode="table"
+            edgeGutter={12}
+            isLoading
+            nativeFind
+          />,
+        )
+        const headerStickyLefts = [...el.querySelectorAll<HTMLElement>('.header-row .th.sticky-col')].map((cell) =>
+          cell.style.getPropertyValue('--sticky-left'),
+        )
+        expect(headerStickyLefts).toEqual(['12px', '192px'])
+
+        const loadingStickyCells = [
+          ...el.querySelectorAll<HTMLElement>('[data-skeleton-loading="true"] [data-skeleton-row="true"]:first-child .skeleton-td.sticky-col'),
+        ]
+        expect(loadingStickyCells.map((cell) => cell.style.getPropertyValue('--sticky-left'))).toEqual(headerStickyLefts)
+        for (const cell of loadingStickyCells) {
+          expect(window.getComputedStyle(cell).position).toBe('sticky')
+        }
+
+        // Unloaded rows and backdrop rows match header sticky offsets and compute position: sticky too.
+        act(() => {
+          root!.render(
+            <VirtualGridTable<Person>
+              tableId="sticky-skeleton-offsets"
+              data={people(10)}
+              columns={stickyColumns}
+              displayMode="table"
+              edgeGutter={12}
+              isLoading={false}
+              isRowLoaded={(index) => index !== 1}
+              nativeFind
+            />,
+          )
+        })
+
+        const unloadedStickyCells = [...el.querySelectorAll<HTMLElement>('[data-skeleton-index="1"] .skeleton-td.sticky-col')]
+        expect(unloadedStickyCells.map((cell) => cell.style.getPropertyValue('--sticky-left'))).toEqual(headerStickyLefts)
+        for (const cell of unloadedStickyCells) {
+          expect(window.getComputedStyle(cell).position).toBe('sticky')
+        }
+
+        const backdropStickyCells = [
+          ...el.querySelectorAll<HTMLElement>('[data-skeleton-backdrop="table"] [data-skeleton-row="true"]:first-child .skeleton-td.sticky-col'),
+        ]
+        expect(backdropStickyCells.map((cell) => cell.style.getPropertyValue('--sticky-left'))).toEqual(headerStickyLefts)
+        for (const cell of backdropStickyCells) {
+          expect(window.getComputedStyle(cell).position).toBe('sticky')
+        }
+      } finally {
+        styleEl.remove()
+      }
     })
   })
 })

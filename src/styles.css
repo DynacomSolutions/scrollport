@@ -1453,6 +1453,8 @@ body {
 }
 
 .skeleton-td.sticky-col {
+  position: sticky;
+  left: var(--sticky-left, 0px);
   z-index: 24;
   overflow: visible;
 }
@@ -1591,6 +1593,14 @@ body {
 
 .skeleton-card-pill {
   height: 20px;
+}
+
+.skeleton-card-user {
+  align-items: center;
+}
+
+.skeleton-card-avatar {
+  border-radius: 9999px;
 }
 
 @media (prefers-reduced-motion: reduce) {
