@@ -779,16 +779,16 @@ export function VirtualGridTable<TData extends object>({
   const cardInnerWidth = Math.max(cardFieldMinWidth, viewportSize.width - 48)
   const cardFieldCols = Math.max(1, Math.floor((cardInnerWidth + 14) / (cardFieldMinWidth + 14)))
   const cardFieldRows = Math.ceil(skeletonFieldCount / cardFieldCols)
-  const estimatedCardSkeletonHeight = Math.max(68, 32 + cardFieldRows * 36)
+  const estimatedCardSkeletonHeight = Math.max(56, 24 + cardFieldRows * 32)
   const defaultCardSkeletonCount = Math.min(
     CARD_SKELETON_MAX_COUNT,
-    Math.max(CARD_SKELETON_MIN_COUNT, Math.ceil(viewportSize.height / (estimatedCardSkeletonHeight + CARD_GAP)) + 1),
+    Math.max(CARD_SKELETON_MIN_COUNT, Math.ceil(viewportSize.height / (estimatedCardSkeletonHeight + CARD_GAP)) + 2),
   )
   const loadingCardSkeletonCount =
     skeletonRowCount !== undefined && Number.isFinite(skeletonRowCount) ? Math.max(0, Math.floor(skeletonRowCount)) : defaultCardSkeletonCount
   const backdropCardSkeletonCount = Math.min(
     rows.length,
-    Math.min(CARD_SKELETON_MAX_COUNT, Math.max(6, Math.ceil(viewportSize.height / (estimatedCardSkeletonHeight + CARD_GAP)) + 1)),
+    Math.min(CARD_SKELETON_MAX_COUNT, Math.max(6, Math.ceil(viewportSize.height / (estimatedCardSkeletonHeight + CARD_GAP)) + 2)),
   )
   const activeFindPerChunk = rowsPerChunk ?? (isCardMode ? CARD_ROWS_PER_CHUNK : DEFAULT_ROWS_PER_CHUNK)
   const activeRowHeight = isCardMode ? CARD_ESTIMATE_HEIGHT : rowHeight
@@ -1213,7 +1213,7 @@ export function VirtualGridTable<TData extends object>({
     const layout = allColumns ? (fullLayout ?? layoutOf(allIndices)) : viewLayout
     const row = rows[rowIndex]
     if (isRowLoaded && !isRowLoaded(rowIndex)) {
-      return renderSkeletonTableRow(rowIndex, layout, `skeleton-${row.id}`, {
+      return renderSkeletonTableRow(rowIndex, layout, `row:skeleton:${row.id}`, {
         rowIndex,
         isLastRow: rowIndex === rows.length - 1,
         isUnloaded: true,
@@ -1227,7 +1227,7 @@ export function VirtualGridTable<TData extends object>({
 
     return (
       <div
-        key={`row-${row.id}`}
+        key={`row:live:${row.id}`}
         data-row={rowIndex}
         className={`grid-row body-row${rowIsSubheader ? ' row-department' : ' row-user'}${
           isSourceUnderStickyOverlay ? ' source-under-sticky-overlay' : ''
@@ -1409,7 +1409,7 @@ export function VirtualGridTable<TData extends object>({
       const start =
         explicitStart ?? cardItemVirtualizer.measurementsCache[rowIndex]?.start ?? rowIndex * (CARD_ESTIMATE_HEIGHT + CARD_GAP)
       if (isRowLoaded && !isRowLoaded(rowIndex)) {
-        return renderSkeletonCard(rowIndex, `card-skeleton-${row.id}`, { rowIndex, start })
+        return renderSkeletonCard(rowIndex, `card:skeleton:${row.id}`, { rowIndex, start })
       }
       const rowIsSubheader = isSubheaderRow ? isSubheaderRow(row) : false
       const cellsByColumnId = new Map(row.getVisibleCells().map((cell) => [cell.column.id, cell]))
@@ -1417,7 +1417,7 @@ export function VirtualGridTable<TData extends object>({
 
       return (
         <article
-          key={`card-${row.id}`}
+          key={`card:live:${row.id}`}
           ref={cardItemVirtualizer.measureElement}
           data-index={rowIndex}
           data-row={rowIndex}

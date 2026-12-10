@@ -2309,10 +2309,14 @@ describe('VirtualGridTable with native find', () => {
       const backdropRows = el.querySelectorAll('[data-skeleton-backdrop="table"] [data-skeleton-row="true"]')
       expect(backdropRows.length).toBeGreaterThanOrEqual(50)
 
-      // Tall wide card viewport also scales past the old cap of 8 cards.
+      // Tall wide card viewport covers >= 1,000 px with short 1-row cards (56.88 px card + 10 px gap + 25.6 px padding).
       act(() => root!.unmount())
       el.remove()
       mockViewportWidth = 1400
+      const shortCardHeight = 56.88
+      const cardGap = 10
+      const cardStackOuterPadding = 25.6
+      const stackHeight = (count: number) => count * shortCardHeight + Math.max(0, count - 1) * cardGap + cardStackOuterPadding
       render(
         <VirtualGridTable<Person>
           tableId="tall-viewport-cards"
@@ -2324,7 +2328,183 @@ describe('VirtualGridTable with native find', () => {
         />,
       )
       const loadingCards = el.querySelectorAll('[data-skeleton-loading="true"] [data-skeleton-card="true"]')
-      expect(loadingCards.length).toBeGreaterThanOrEqual(13)
+      expect(stackHeight(loadingCards.length)).toBeGreaterThanOrEqual(1000)
+
+      act(() => {
+        root!.render(
+          <VirtualGridTable<Person>
+            tableId="tall-viewport-cards"
+            data={dataset}
+            columns={columns}
+            displayMode="card"
+            isLoading={false}
+            nativeFind
+          />,
+        )
+      })
+      const backdropCards = el.querySelectorAll('[data-skeleton-backdrop="card"] [data-skeleton-card="true"]')
+      expect(stackHeight(backdropCards.length)).toBeGreaterThanOrEqual(1000)
+
+      // 4K tall viewport (1,400 x 2,160 px) also leaves zero bottom gap.
+      act(() => root!.unmount())
+      el.remove()
+      mockViewportHeight = 2160
+      mockViewportWidth = 1400
+      render(
+        <VirtualGridTable<Person>
+          tableId="tall-4k-viewport-cards"
+          data={[]}
+          columns={columns}
+          displayMode="card"
+          isLoading
+          nativeFind
+        />,
+      )
+      const loadingCards4k = el.querySelectorAll('[data-skeleton-loading="true"] [data-skeleton-card="true"]')
+      expect(stackHeight(loadingCards4k.length)).toBeGreaterThanOrEqual(2160)
+    })
+
+    it('keeps loaded neighbour omitted columns in ascending DOM row order when a middle row is unloaded', () => {
+      mockViewportWidth = 400
+      const colCount = 12
+      const wideCols: ColumnDef<WideRow>[] = Array.from({ length: colCount }, (_, c) => ({
+        id: `c${c}`,
+        header: `Col ${c}`,
+        size: 180,
+        meta: {
+          fixed: true,
+          sticky: c === 0,
+          findText: (row) => row.original.cols[c],
+        } as ColumnMeta<WideRow>,
+        cell: ({ row }) => <IndexedText text={row.original.cols[c]} />,
+      }))
+      const wideRows: WideRow[] = Array.from({ length: 10 }, (_, r) => ({
+        id: r,
+        cols: Array.from({ length: colCount }, (_, c) => {
+          if (r === 0 && c === 0) return 'w0col0 SHARED_TERM'
+          if (r === 2 && c === 11) return 'w2col11 SHARED_TERM'
+          return `w${r}col${c}end`
+        }),
+      }))
+      let find: NativeFind | null = null
+      const isRowLoaded = (index: number) => index !== 1
+
+      render(
+        <VirtualGridTable<WideRow>
+          tableId="wide-unloaded-order"
+          data={wideRows}
+          columns={wideCols}
+          displayMode="table"
+          isRowLoaded={isRowLoaded}
+          nativeFind
+          onFind={(f) => (find = f)}
+        />,
+      )
+
+      // Confirm columns are omitted horizontally in this viewport.
+      expect(el.querySelectorAll('[data-row="0"] .td').length).toBeLessThan(colCount)
+
+      // Shared band 0 chunk must stay empty of omitted text so row 2 omitted text does not jump before row 0.
+      const bandChunk0 = el.querySelector<HTMLElement>('[data-sp-chunk="0"]:not([data-sp-row])')!
+      expect(bandChunk0).not.toBeNull()
+      expect(bandChunk0.textContent?.trim()).toBe('')
+
+      // Loaded rows 0 and 2 keep their omitted runs inside their own [data-row] elements.
+      const row0 = el.querySelector<HTMLElement>('[data-row="0"]')!
+      const row2 = el.querySelector<HTMLElement>('[data-row="2"]')!
+      const row0Run = row0.querySelector<HTMLElement>('[data-sp-row="0"]')!
+      const row2Run = row2.querySelector<HTMLElement>('[data-sp-row="2"]')!
+      expect(row0Run).not.toBeNull()
+      expect(row2Run).not.toBeNull()
+      expect(row0Run.textContent).toContain('w0col11end')
+      expect(row2Run.textContent).toContain('w2col11 SHARED_TERM')
+
+      // Unloaded row 1 skeleton remains clean.
+      const unloadedSkeleton = el.querySelector<HTMLElement>('[data-skeleton-index="1"]')!
+      expect(unloadedSkeleton.querySelectorAll('[data-sp-chunk]')).toHaveLength(0)
+
+      // Document order of SHARED_TERM matches must be row 0 visible cell before row 2 omitted run.
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const matchNodes: Text[] = []
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if ((node as Text).data.includes('SHARED_TERM')) {
+          matchNodes.push(node as Text)
+        }
+      }
+      expect(matchNodes).toHaveLength(2)
+      expect(row0.contains(matchNodes[0])).toBe(true)
+      expect(row2Run.contains(matchNodes[1])).toBe(true)
+      expect(matchNodes[0].compareDocumentPosition(matchNodes[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+      expect(find!.audit('SHARED_TERM')).toMatchObject({
+        expected: 2,
+        total: 2,
+        missing: [],
+        duplicates: [],
+        extra: [],
+        other: [],
+        corrupt: [],
+      })
+    })
+
+    it('uses disjoint React keys so live id "skeleton-7" and unloaded id "7" never collide in card or table mode', () => {
+      type StringIdRow = { id: string; name: string; city: string; score: number }
+      const rowsData: StringIdRow[] = [
+        { id: 'skeleton-7', name: 'Live Row', city: 'London', score: 91 },
+        { id: '7', name: 'Unloaded Row', city: 'Bangkok', score: 42 },
+      ]
+      const stringIdCols: ColumnDef<StringIdRow>[] = [
+        { accessorKey: 'name', header: 'Name', size: 180, cell: ({ row }) => <IndexedText text={row.original.name} /> },
+        { accessorKey: 'city', header: 'City', size: 140, cell: ({ row }) => <IndexedText text={row.original.city} /> },
+        {
+          accessorKey: 'score',
+          header: 'Score',
+          size: 100,
+          meta: { numeric: true } as ColumnMeta<StringIdRow>,
+          cell: ({ row }) => <IndexedText text={String(row.original.score)} />,
+        },
+      ]
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        render(
+          <VirtualGridTable<StringIdRow>
+            tableId="disjoint-card-keys"
+            data={rowsData}
+            columns={stringIdCols}
+            getRowId={(row) => row.id}
+            displayMode="card"
+            isRowLoaded={(index) => index !== 1}
+            nativeFind
+          />,
+        )
+
+        expect(el.querySelector('[data-row="0"]')?.textContent).toContain('Live Row')
+        expect(el.querySelector('[data-skeleton-index="1"]')).not.toBeNull()
+
+        act(() => {
+          root!.render(
+            <VirtualGridTable<StringIdRow>
+              tableId="disjoint-table-keys"
+              data={rowsData}
+              columns={stringIdCols}
+              getRowId={(row) => row.id}
+              displayMode="table"
+              isRowLoaded={(index) => index !== 1}
+              nativeFind
+            />,
+          )
+        })
+
+        expect(el.querySelector('[data-row="0"]')?.textContent).toContain('Live Row')
+        expect(el.querySelector('[data-skeleton-index="1"]')).not.toBeNull()
+
+        const keyWarnings = errorSpy.mock.calls.filter((args) =>
+          args.some((arg) => typeof arg === 'string' && arg.toLowerCase().includes('same key')),
+        )
+        expect(keyWarnings).toHaveLength(0)
+      } finally {
+        errorSpy.mockRestore()
+      }
     })
 
     it('pins sticky skeleton cells with position: sticky and matching sticky left offsets across loading, unloaded, and backdrop rows', async () => {

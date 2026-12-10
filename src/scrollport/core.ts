@@ -1226,18 +1226,37 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     rowChunks.delete(k)
   }
 
+  function canUseRowChunks(
+    first: number,
+    end: number,
+    byRow: ReadonlyMap<number, HTMLElement>,
+    cells: readonly number[],
+  ): boolean {
+    if (byRow.size === 0) return false
+    for (let i = first; i < end; i++) {
+      if (!byRow.has(i) && /[^\t]/.test(realLine(lines[i], cells))) return false
+    }
+    return true
+  }
+
   function needsPartialResync(k: number): boolean {
+    const cells = real.get(k)
+    if (cells === undefined || cells === null) return false
     const [first, end] = rowsOfChunk(k, rowCount, per)
     if (end <= first) return false
     const byRow = directRowsOfBand(k, first, end)
-    const allPresent = byRow.size === end - first
+    const eligible = canUseRowChunks(first, end, byRow, cells)
     const map = rowChunks.get(k)
-    if (!map) return allPresent
-    if (!allPresent) return true
+    if (!map) return eligible
+    if (!eligible) return true
     for (let i = first; i < end; i++) {
       const rowEl = byRow.get(i)
       const entry = map.get(i)
-      if (!rowEl || !entry || entry.rowEl !== rowEl) return true
+      if (!rowEl) {
+        if (entry) return true
+        continue
+      }
+      if (!entry || entry.rowEl !== rowEl) return true
       for (const run of entry.runs) {
         if (run.el.parentNode !== rowEl) return true
       }
@@ -1250,8 +1269,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
     const [first, end] = rowsOfChunk(k, rowCount, per)
     if (cells !== undefined && cells !== null && end > first) {
       const byRow = directRowsOfBand(k, first, end)
-      if (byRow.size === end - first) {
-        // Place each row's omitted column runs inside that row in ascending logical column order.
+      if (canUseRowChunks(first, end, byRow, cells)) {
+        // Place each loaded row's omitted column runs inside that row in ascending logical column order.
         const renderedSet = new Set(cells)
         let map = rowChunks.get(k)
         if (!map) {
@@ -1259,11 +1278,22 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
           rowChunks.set(k, map)
         }
         for (let i = first; i < end; i++) {
-          const rowEl = byRow.get(i)!
+          const rowEl = byRow.get(i)
+          const prevEntry = map.get(i)
+          if (!rowEl) {
+            if (prevEntry) {
+              for (const run of prevEntry.runs) {
+                revealed.delete(run.el)
+                rowChunkMeta.delete(run.el)
+                run.el.remove()
+              }
+              map.delete(i)
+            }
+            continue
+          }
           const parts = lines[i].split('\t')
           const specs = omittedRunsOf(parts, renderedSet)
           const cellMap = findRenderedCellMap(rowEl, cells)
-          const prevEntry = map.get(i)
           const prevByKey = new Map<string, RowChunkRun>()
           if (prevEntry) {
             for (const run of prevEntry.runs) {
