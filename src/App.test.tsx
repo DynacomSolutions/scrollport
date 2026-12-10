@@ -46,6 +46,7 @@ describe('App cell parity and highlightText', () => {
     act(() => root?.unmount())
     el.remove()
     window.localStorage?.clear()
+    window.history.replaceState(null, '', '/')
   })
 
   const render = (node: React.ReactNode) => {
@@ -119,4 +120,48 @@ describe('App cell parity and highlightText', () => {
     expect([emailAudit.missing, emailAudit.duplicates, emailAudit.extra, emailAudit.corrupt]).toEqual([[], [], [], []])
     expect(emailAudit.total).toBe(emailAudit.expectedOccurrences)
   }, 15_000)
+
+  it('renders the Studio loading skeleton state when ?loading=1 is present', () => {
+    window.history.replaceState(null, '', '/?loading=1')
+    render(<App rowCount={100} />)
+
+    expect(el.querySelector('.users-count')?.textContent).toBe('Loading...')
+    expect(el.querySelector('.header-row')).not.toBeNull()
+
+    const loadingHost = el.querySelector<HTMLElement>('[data-skeleton-loading="true"]')!
+    expect(loadingHost).not.toBeNull()
+    const skeletonRows = loadingHost.querySelectorAll<HTMLElement>('[data-skeleton-row="true"]')
+    expect(skeletonRows.length).toBeGreaterThanOrEqual(8)
+    expect(skeletonRows.length).toBeLessThanOrEqual(28)
+
+    for (const node of [loadingHost, ...Array.from(loadingHost.querySelectorAll('*'))]) {
+      expect(node.getAttribute('aria-hidden')).toBe('true')
+      expect(node.hasAttribute('inert')).toBe(true)
+      for (const child of Array.from(node.childNodes)) {
+        expect(child.nodeType).not.toBe(Node.TEXT_NODE)
+      }
+    }
+    expect(loadingHost.textContent).toBe('')
+    expect(el.querySelectorAll('[data-row]')).toHaveLength(0)
+  })
+
+  it('shows skeleton rows on first frame and hydrates data on the next animation frame when deferInitialLoad is enabled', async () => {
+    render(<App rowCount={100} deferInitialLoad />)
+
+    expect(el.querySelector('[data-skeleton-loading="true"]')).not.toBeNull()
+    expect(el.querySelector('.header-row')).not.toBeNull()
+    expect(el.querySelector('.users-count')?.textContent).toBe('Loading...')
+
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+    })
+
+    expect(el.querySelector('[data-skeleton-loading="true"]')).toBeNull()
+    expect(el.querySelector('.users-count')?.textContent).toBe('100')
+    expect(el.querySelectorAll('[data-row]').length).toBeGreaterThan(0)
+    const findTest = (window as unknown as { findTest?: FindTestGlobal }).findTest
+    expect(findTest).toBeDefined()
+    const audit = findTest!.check('Engineering')
+    expect([audit.missing, audit.duplicates, audit.extra, audit.other, audit.corrupt]).toEqual([[], [], [], [], []])
+  })
 })

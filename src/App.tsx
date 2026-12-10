@@ -77,6 +77,8 @@ const NUMERIC_COLUMNS: NumericColumnKey[] = [
 
 const CURRENCY_COLUMNS: NumericColumnKey[] = ['revenue', 'balance', 'mrr', 'arr', 'expense']
 const TABLE_ID = 'users'
+const ASYNC_HYDRATION_THRESHOLD = 5_000
+const EMPTY_RECORDS: UserRecord[] = []
 
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
@@ -517,7 +519,12 @@ function parseThemeFromStorage(): 'dark' | 'light' {
   }
 }
 
-function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
+function parseForceLoadingFromUrl(): boolean {
+  const value = (new URLSearchParams(window.location.search).get('loading') ?? '').trim().toLowerCase()
+  return value === '1' || value === 'true'
+}
+
+function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; deferInitialLoad?: boolean } = {}) {
   const initialSearchState = useMemo(() => parseSearchStateFromUrl(TABLE_ID), [])
   const initialSortingState = useMemo(() => parseSortingStateFromUrl(TABLE_ID), [])
   const initialAutoScrollX = useMemo(() => {
@@ -525,13 +532,40 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
     return fromUrl !== 'off' ? fromUrl : parseAutoScrollXFromStorage(TABLE_ID)
   }, [])
   const initialDisplayMode = useMemo(() => parseDisplayModeFromStorage(TABLE_ID), [])
+  const forceLoading = useMemo(() => parseForceLoadingFromUrl(), [])
+  const shouldDeferHydration = !forceLoading && (deferInitialLoad ?? rowCount >= ASYNC_HYDRATION_THRESHOLD)
+  const [hydrated, setHydrated] = useState<{ rowCount: number; records: UserRecord[] } | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>(parseThemeFromStorage)
   const [searchState, setSearchState] = useState<OmniSearchState>(initialSearchState)
   const [sorting, setSorting] = useState<SortingState>(initialSortingState)
   const [autoScrollX, setAutoScrollX] = useState<'left' | 'right' | 'off'>(initialAutoScrollX)
   const [autoScrollXTrigger, setAutoScrollXTrigger] = useState(0)
   const [displayMode, setDisplayMode] = useState<TableDisplayMode>(initialDisplayMode)
-  const baseData = useMemo(() => generateData(rowCount), [rowCount])
+
+  useEffect(() => {
+    if (!shouldDeferHydration || hydrated?.rowCount === rowCount) {
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      setHydrated({ rowCount, records: generateData(rowCount) })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [shouldDeferHydration, rowCount, hydrated])
+
+  const syncData = useMemo(
+    () => (!forceLoading && !shouldDeferHydration ? generateData(rowCount) : EMPTY_RECORDS),
+    [forceLoading, shouldDeferHydration, rowCount],
+  )
+  const isLoading = forceLoading || (shouldDeferHydration && hydrated?.rowCount !== rowCount)
+  const baseData = forceLoading
+    ? EMPTY_RECORDS
+    : shouldDeferHydration
+      ? hydrated?.rowCount === rowCount
+        ? hydrated.records
+        : EMPTY_RECORDS
+      : syncData
   const rawSearchPill = searchState.pills.find((pill) => pill.columnId === RAW_SEARCH_PILL_ID)
   const rawQuery = rawSearchPill?.value.trim() ?? (searchState.pills.length === 0 ? searchState.globalQuery.trim() : '')
   // Kept between renders: a new array each time would filter all rows again (and build the find index again) on every render.
@@ -605,8 +639,9 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
       return fieldPills.every((pill) => matchesPill(row, pill, omniColumns))
     })
   }, [baseData, fieldPills, omniColumns, rawQuery])
-  const usersCountLabel =
-    filteredBaseData.length === baseData.length
+  const usersCountLabel = isLoading
+    ? 'Loading...'
+    : filteredBaseData.length === baseData.length
       ? integerFormatter.format(baseData.length)
       : `${integerFormatter.format(filteredBaseData.length)} / ${integerFormatter.format(baseData.length)}`
 
@@ -736,7 +771,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
         header: 'User',
         size: 260,
         minSize: 220,
-        meta: { fixed: true, minPx: 220, sticky: true },
+        meta: { fixed: true, minPx: 220, sticky: true, skeleton: 'user' },
         text: (row) => (row.rowType === 'department' ? 'Department Summary' : `@${row.username} ${row.fullName}`),
         cell: (row) =>
           isGroup(row) ? (
@@ -774,7 +809,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
         header: 'Status',
         size: 130,
         minSize: 120,
-        meta: { minPx: 120 },
+        meta: { minPx: 120, skeleton: 'pill' },
         text: (row) => (row.rowType === 'department' ? 'Mixed' : row.status),
         cell: (row, text) =>
           isGroup(row) ? (
@@ -788,7 +823,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
         header: 'Plan',
         size: 140,
         minSize: 120,
-        meta: { minPx: 120 },
+        meta: { minPx: 120, skeleton: 'pill' },
         text: (row) => (row.rowType === 'department' ? 'Mixed' : row.plan),
         cell: (row, text) =>
           isGroup(row) ? summary('Mixed') : <span className="pill pill-plan">{highlightText(text, rawQuery)}</span>,
@@ -1006,6 +1041,7 @@ function App({ rowCount = DEMO_ROWS }: { rowCount?: number } = {}) {
             autoExpandedRowIds={autoExpandedRowIds}
             nativeFind
             defaultExpanded
+            isLoading={isLoading}
             onFind={onFind}
           />
         </div>
