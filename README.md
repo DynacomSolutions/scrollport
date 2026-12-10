@@ -4,7 +4,7 @@ Scrollport makes the native browser find bar (Ctrl+F or Cmd+F) work in a virtual
 
 The package provides a framework-free core, React hooks, a virtual grid component, and a native find mode for `VirtualGridTable` (TanStack Table and Virtual). It adds no custom find dialog. Users keep the native browser find bar.
 
-> Two demos hold 100,000 rows each. Run `npm run dev` to open the rich grouped table demo by default, press Ctrl+F, and search `sophia.ward971` (last row), `bennett81`, or `berlin`. Open `?demo=grid` for the compact grid demo and search `qx7r0099999` (last row), `qx7r0050000`, or `berlin`.
+> Two demos hold 100,000 rows each. Run `npm run dev` to open the rich grouped table demo by default, press Ctrl+F, and search `sophia.ward971` (last row), `bennett81`, or `berlin`. Add `?loading=1` to inspect the table loading skeleton state. Open `?demo=grid` for the compact grid demo and search `qx7r0099999` (last row), `qx7r0050000`, or `berlin`.
 
 ## Why native find breaks in virtual lists
 
@@ -77,6 +77,7 @@ How `VirtualGridTable` uses Scrollport:
 - **Interactive sticky group headers.** While scrolled inside an expanded department, the canonical source row remains searchable (never `visibility: hidden`). The sticky overlay keeps its expand/collapse button clickable while marking duplicate overlay text `inert` so match counts stay exact.
 - **Stable cell text caching.** Formatted cell texts are cached in a `WeakMap` keyed by `row.original` plus row ID and expansion/depth state. Sorting and unrelated group toggles reuse cached cell strings instead of re-formatting every row.
 - **Scroll coalescing and fixed widths.** Table scroll listeners coalesce updates with `requestAnimationFrame` and commit React state only when derived sticky flags change. Inactive virtualisers are disabled per display mode. `nativeFind` uses fixed pixel column widths and resizes on pointer release (`columnResizeMode: 'onEnd'`).
+- **Loading and fast-scroll skeleton loaders.** Pass `isLoading` to fill the viewport with shimmering skeleton rows (aligned to active column tracks) or skeleton cards instead of an empty state. Pass `skeletonRowCount` to override the viewport-based skeleton count. Pass `isRowLoaded(rowIndex)` to replace unloaded mounted rows with per-row skeletons while loaded rows render normally. When data is present, `VirtualGridTable` also mounts a viewport-bounded sticky skeleton backdrop behind real rows in both table and card modes so rapid scrolling shows shimmering placeholders instead of blank space. Every skeleton container, row, card, and bar uses `aria-hidden="true"`, `inert`, and zero text nodes, so native Find match counts stay exact. Shimmer animation stops automatically when `prefers-reduced-motion: reduce` is active.
 
 ### Compact React grid (`NativeFindGrid`)
 
@@ -160,12 +161,15 @@ The module also exports `DEFAULT_ROWS_PER_CHUNK` (`64`), `DEFAULT_SPARSE_MAX_CHU
 - `bandsOfRows(first, last, rowCount, rowsPerChunk)`: validates geometry and returns the band indices covering rows `first` to `last` (inclusive).
 - `BandPortals({ find, bands, render, rowCount, rowHeight, rowTop?, rowsPerChunk? })`: renders each real band into `find.bandHost(band)` via `createPortal`. Before `find` exists, renders positioned fallback wrappers so initial paint is not empty.
 - `useNativeFind(options)`: connects a scroller and host element for a custom virtual grid. Coalesces scroll and resize updates with `requestAnimationFrame`. Returns `{ scrollerRef, hostRef, find, realBands, pin, rowsPerChunk }`.
-- `NativeFindGrid`: virtual grid component passing `getRowCells: getRow` directly.
+- `NativeFindGrid`: virtual grid component passing `getRowCells: getRow` directly. Includes a viewport-bounded `inert` fast-scroll skeleton backdrop by default (`skeletonBackdrop?: boolean`, default `true`).
 - `IndexedText({ text, className?, as? })`: renders plain inline cell text (`'span' | 'strong' | 'mark'`, default `'span'`).
 
 ### `VirtualGridTable` exports (`src/components/VirtualGridTable.tsx`)
 
-Exports `VirtualGridTable`, `VirtualGridTableProps`, `ColumnMeta`, and `TableDisplayMode`. Native-find props: `nativeFind`, `rowsPerChunk`, `onFind`, `defaultExpanded`, `autoScrollX`, and `autoScrollXTrigger`.
+Exports `VirtualGridTable`, `VirtualGridTableProps`, `ColumnMeta`, `ColumnSkeletonVariant`, and `TableDisplayMode`.
+
+- **Native-find props:** `nativeFind`, `rowsPerChunk`, `onFind`, `defaultExpanded`, `autoScrollX`, and `autoScrollXTrigger`.
+- **Skeleton props:** `isLoading` (viewport-filling loading skeleton), `isRowLoaded` (per-row skeleton placeholders for unloaded indices), and `skeletonRowCount` (explicit row or card count when `isLoading` is `true`). Set `meta.skeleton` (`'text' | 'numeric' | 'pill' | 'user'`) on any column to tailor its skeleton bar shape.
 
 ## Migrating from v1 to v2
 
