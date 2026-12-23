@@ -64,7 +64,8 @@ const companies = [
   'Atlas Commerce',
   'Pioneer Works',
 ]
-const domains = ['example.com', 'acme.io', 'northwind.app', 'harborhq.com', 'bluepeak.co']
+// Reserved names (RFC 2606): a link of the demo never opens the site of somebody else.
+const domains = ['example.com', 'acme.example', 'northwind.example', 'harborhq.example', 'bluepeak.example']
 
 function mulberry32(seed: number): () => number {
   return () => {

@@ -424,7 +424,7 @@ body {
 }
 
 .group-count {
-  margin-left: 0.35rem;
+  margin-inline-start: 0.35rem;
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--muted);
@@ -432,7 +432,7 @@ body {
 }
 
 .subrow-indent {
-  padding-left: 1.15rem;
+  padding-inline-start: 1.15rem;
   color: var(--muted);
 }
 
@@ -472,7 +472,7 @@ body {
   font-weight: 600;
   color: var(--fg);
   white-space: nowrap;
-  margin-right: 100%;
+  margin-inline-end: 100%;
 }
 
 .user-secondary {
@@ -658,13 +658,40 @@ body {
   cursor: default;
 }
 
-.omni-pill,
 .omni-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: var(--pill);
+  font-size: 0.74rem;
+  line-height: 1;
+  padding: 0.28rem 0.58rem;
   background: var(--surface-3);
   color: var(--fg);
   border: 1px solid var(--border-strong);
   user-select: none;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.omni-pill-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.omni-pill-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .omni-pill-remove {
@@ -677,7 +704,7 @@ body {
   line-height: 1;
   cursor: pointer;
   padding: 0;
-  margin-left: 0.15rem;
+  margin-inline-start: 0.15rem;
   transition: color var(--fast) var(--ease);
 }
 
@@ -762,6 +789,15 @@ body {
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

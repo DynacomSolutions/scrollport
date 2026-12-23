@@ -1,7 +1,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import App, { highlightText } from './App'
+import App from './App'
+import { highlightText } from './demo/highlight'
 import type { NativeFindAudit } from './scrollport/audit'
 import { rangeOfHit } from './scrollport/core'
 
@@ -128,6 +129,28 @@ describe('App cell parity and highlightText', () => {
     expect([emailAudit.missing, emailAudit.duplicates, emailAudit.extra, emailAudit.corrupt]).toEqual([[], [], [], []])
     expect(emailAudit.total).toBe(emailAudit.expectedOccurrences)
   }, 15_000)
+
+  it('BUG-16: marks the letters that match, also after a letter that grows in lower case', () => {
+    render(<div>{highlightText('İİİ Ankara', 'ankara')}</div>)
+    expect(el.querySelector('mark')!.textContent).toBe('Ankara')
+    expect(el.textContent).toBe('İİİ Ankara')
+  })
+
+  it('PERF-1: keeps the columns, and with them the cell texts, for a new search', async () => {
+    render(<App rowCount={100} />)
+    const row = el.querySelector('.row-user[data-row]')!
+    const header = el.querySelector('.header-row')!
+    const input = el.querySelector<HTMLInputElement>('.omni-input')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, row.querySelector('.user-primary')!.textContent!.slice(1, 5))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    expect(el.querySelector('.users-count')!.textContent).toMatch(/^\d+ \/ 100$/)
+    expect(el.querySelector('mark')).not.toBeNull()
+    expect(el.querySelector('.header-row')).toBe(header)
+    expect(new URLSearchParams(window.location.search).get('users.search')).toBeTruthy()
+  })
 
   it('renders the Studio loading skeleton state when ?loading=1 is present', () => {
     window.history.replaceState(null, '', '/?loading=1')
