@@ -10,7 +10,7 @@ function emitLicensePlugin(): Plugin {
       this.emitFile({
         type: 'asset',
         fileName: 'LICENSE',
-        source: readFileSync(resolve(__dirname, 'LICENSE'), 'utf8'),
+        source: readFileSync(resolve(import.meta.dirname, 'LICENSE'), 'utf8'),
       })
     },
   }
