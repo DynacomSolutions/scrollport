@@ -37,10 +37,11 @@ jobs:
           if [ "$IS_TAG" = true ] || [ -z "$base" ]; then
             code=true; full=true
           else
-            files=$(git diff --name-only "$base" HEAD)
-            has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
-            code=$(has '^(src|e2e|public|\.github/workflows)/|^(index\.html|LICENSE|[^/]+\.(json|ts))$')
-            full=$(has '^(package(-lock)?\.json|tsconfig\.json|[^/]+\.config\.ts|\.oxlintrc\.json)$|^\.github/workflows/')
+            # A move counts as a delete and an add. Only documents skip the checks, so an unknown path runs them.
+            files=$(git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD)
+            has() { grep -q "$@" <<<"$files" && echo true || echo false; }
+            code=$(has -vE '\.md$|^$')
+            full=$(has -E '^(package(-lock)?\.json|\.npmrc|tsconfig\.json|[^/]+\.config\.ts|\.oxlintrc\.json)$|^\.github/workflows/')
           fi
           { echo "code=$code"; echo "full=$full"; echo "base=$base"; } | tee -a "$GITHUB_OUTPUT"
 
