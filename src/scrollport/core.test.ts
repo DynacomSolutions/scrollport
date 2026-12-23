@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { auditNativeFind } from './audit'
 import {
   chunkCount,
   chunkOfRow,
@@ -334,7 +335,7 @@ describe('createNativeFind', () => {
     expect(find.attachedChunks).toBe(0)
     find.setRealBands([0])
     expect(find.realBands.size).toBe(0)
-    expect(find.audit('anything')).toMatchObject({ expected: 0, findable: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find, 'anything')).toMatchObject({ expected: 0, findable: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
     find.reset()
     find.destroy()
 
@@ -343,7 +344,7 @@ describe('createNativeFind', () => {
       rowsPerChunk: 10,
       getRowCells: (i) => (i === 0 ? ['', '', ''] : [null as unknown as string, undefined as unknown as string, `val${i}`]),
     })
-    expect(find.audit('val1')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find, 'val1')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
   })
 
   it('puts the text of all rows in the DOM, one line per row, in hidden chunks', () => {
@@ -367,11 +368,11 @@ describe('createNativeFind', () => {
     expect((c.firstChild as Text).data).toBe('\n'.repeat(99))
     expect(find.realBands.has(4)).toBe(true)
     expect(find.bandHost(4).parentNode).toBe(host)
-    expect(find.audit('needle')).toMatchObject({ expected: 2, findable: 2, total: 2, realMatches: 2, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find, 'needle')).toMatchObject({ expected: 2, findable: 2, total: 2, realMatches: 2, missing: [], duplicates: [], corrupt: [] })
     real([])
     expect((c.firstChild as Text).data.split('\n')[50]).toBe('row 450\tneedle')
     expect(find.bandHost(4).parentNode).toBeNull() // a new host is made when the band is real again
-    expect(find.audit('needle')).toMatchObject({ expected: 2, findable: 2, total: 2, realMatches: 0, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find, 'needle')).toMatchObject({ expected: 2, findable: 2, total: 2, realMatches: 0, missing: [], duplicates: [], corrupt: [] })
   })
 
   it('keeps the host of a real band next to its chunk, so the order of the text is the row order', () => {
@@ -424,11 +425,11 @@ describe('createNativeFind', () => {
       // Chunk text leaves the index immediately inside beforematch so Chrome searches onto bandHost(4).
       expect((chunk(4)!.firstChild as Text).data).toBe('\n'.repeat(99))
       expect(chunk(4)!.hasAttribute('hidden')).toBe(false)
-      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
+      expect(auditNativeFind(find, 'needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
 
       await frame()
       expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
-      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
+      expect(auditNativeFind(find, 'needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
     })
 
     it('places bandHost after chunk on forward jumps and before chunk on backward jumps without keydown tracking', async () => {
@@ -518,7 +519,7 @@ describe('createNativeFind', () => {
       expect(chunk(7)!.getAttribute('hidden')).toBe('until-found')
       await frame()
       expect(chunk(4)!.getAttribute('hidden')).toBe('until-found')
-      expect(find.audit('needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
+      expect(auditNativeFind(find, 'needle')).toMatchObject({ total: 2, realMatches: 2, duplicates: [], missing: [], corrupt: [] })
     })
 
     it('hides the chunk again in the next frame, so its text is never shown', async () => {
@@ -589,7 +590,7 @@ describe('createNativeFind', () => {
       }
 
       for (const q of ['tag', 'a0', 'c9', 'd3', 'a25']) {
-        const a = find.audit(q)
+        const a = auditNativeFind(find, q)
         expect([a.missing, a.duplicates, a.extra, a.corrupt], q).toEqual([[], [], [], []])
         expect(a.total, q).toBe(a.expectedOccurrences)
       }
@@ -625,7 +626,7 @@ describe('createNativeFind', () => {
       const rowEl = matchedCell.closest('[data-row="4"]')!
       expect(Array.from(rowEl.children).indexOf(matchedCell)).toBe(3)
       expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
-      expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
+      expect(auditNativeFind(find, 'tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
     })
 
     it('restores hidden per-row chunks cleanly when a partial-column band unpins in the same frame', () => {
@@ -653,7 +654,7 @@ describe('createNativeFind', () => {
       const restored = host.querySelector<HTMLElement>('[data-sp-chunk="0"][data-sp-row="4"]')!
       expect(restored).not.toBeNull()
       expect(restored.getAttribute('hidden')).toBe('until-found')
-      expect(find.audit('tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
+      expect(auditNativeFind(find, 'tag')).toMatchObject({ missing: [], duplicates: [], extra: [], corrupt: [] })
     })
 
     it('preserves ascending logical column order for interleaved omitted columns and spacer-based rows', () => {
@@ -694,7 +695,7 @@ describe('createNativeFind', () => {
       expect(spacedTokens).toEqual(['r2c0', 'r2c1', 'r2c2', 'r2c3', 'r2c4'])
 
       for (const q of ['r0c0', 'r0c1', 'r0c2', 'r0c3', 'r0c4', 'r2c2']) {
-        const a = find.audit(q)
+        const a = auditNativeFind(find, q)
         expect([a.missing, a.duplicates, a.extra, a.corrupt], q).toEqual([[], [], [], []])
         expect(a.total, q).toBe(1)
       }
@@ -733,7 +734,7 @@ describe('createNativeFind', () => {
       make({ rowCount: 10, rowsPerChunk: 10, getRowCells: rowCells })
       drawBand(0, [0, 2], rowCells)
       find.setRealBands([0], [0, 2])
-      expect(find.audit('d3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find, 'd3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
 
       // Replace row 3 with a fresh equivalent DOM element, which removes the attached hidden runs.
       const h = find.bandHost(0)
@@ -746,13 +747,13 @@ describe('createNativeFind', () => {
         freshRow.append(c)
       }
       oldRow.replaceWith(freshRow)
-      expect(find.audit('d3').missing).toEqual([3])
+      expect(auditNativeFind(find, 'd3').missing).toEqual([3])
 
       // Calling setRealBands with the exact same bands and cells must detect the replaced row and reattach its runs.
       find.setRealBands([0], [0, 2])
       expect(freshRow.querySelectorAll('[data-sp-row="3"]')).toHaveLength(2)
-      expect(find.audit('d3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
-      expect(find.audit('b3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find, 'd3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find, 'b3')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
     })
   })
 
@@ -995,14 +996,14 @@ describe('createNativeFind', () => {
   describe('audit (each row text lies in exactly one place)', () => {
     it('finds every row that has the query, once', () => {
       make()
-      expect(find.audit('needle')).toMatchObject({ expected: 2, findable: 2, total: 2, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
+      expect(auditNativeFind(find, 'needle')).toMatchObject({ expected: 2, findable: 2, total: 2, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
     })
 
     it('counts a real row once: in its cells, not in the index', () => {
       make()
       real([4, 5])
       for (const q of ['needle', 'row 45', 'plain', 'row', 'zzz']) {
-        const a = find.audit(q)
+        const a = auditNativeFind(find, q)
         expect(a.missing, q).toEqual([])
         expect(a.duplicates, q).toEqual([])
         expect(a.corrupt, q).toEqual([])
@@ -1014,7 +1015,7 @@ describe('createNativeFind', () => {
       make()
       real([4])
       ;(chunk(4)!.firstChild as Text).data = text(450).split('\n').join('') // the index still holds a line of a real band
-      const a = find.audit('needle')
+      const a = auditNativeFind(find, 'needle')
       expect(a.corrupt.length).toBeGreaterThan(0)
     })
 
@@ -1022,14 +1023,14 @@ describe('createNativeFind', () => {
       make()
       real([4])
       find.bandHost(4).replaceChildren() // the caller forgot to draw the rows
-      const a = find.audit('needle')
+      const a = auditNativeFind(find, 'needle')
       expect(a.missing).toEqual([450, 451])
     })
 
     it('counts the rows that native find can reach in sparse mode too', () => {
       make({ sparseMaxChunks: 1000 })
       select(4, 'needle')
-      expect(find.audit('needle').findable).toBe(2)
+      expect(auditNativeFind(find, 'needle').findable).toBe(2)
     })
 
     it('scopes audit to this host so a second equal grid produces zero false duplicates', () => {
@@ -1044,7 +1045,7 @@ describe('createNativeFind', () => {
         getRowText: text,
       })
       try {
-        expect(find1.audit('needle')).toMatchObject({
+        expect(auditNativeFind(find1, 'needle')).toMatchObject({
           expected: 2,
           expectedOccurrences: 2,
           total: 2,
@@ -1053,7 +1054,7 @@ describe('createNativeFind', () => {
           other: [],
           corrupt: [],
         })
-        expect(find2.audit('needle')).toMatchObject({
+        expect(auditNativeFind(find2, 'needle')).toMatchObject({
           expected: 2,
           expectedOccurrences: 2,
           total: 2,
@@ -1082,19 +1083,19 @@ describe('createNativeFind', () => {
         '<div data-row="2"><span style="display:none">hidden-disp</span><span>ok</span></div>'
 
       // Row 0 expects 2 occurrences of "dup" but renders only 1 -> must be reported in missing.
-      const dupAudit = find.audit('dup')
+      const dupAudit = auditNativeFind(find, 'dup')
       expect(dupAudit.expectedOccurrences).toBe(2)
       expect(dupAudit.total).toBe(1)
       expect(dupAudit.missing).toEqual([0])
 
       // Row 1 inherits visibility:hidden -> not findable.
-      const visAudit = find.audit('hidden-vis')
+      const visAudit = auditNativeFind(find, 'hidden-vis')
       expect(visAudit.total).toBe(0)
       expect(visAudit.realMatches).toBe(0)
       expect(visAudit.missing).toEqual([1])
 
       // Row 2 has display:none cell -> not findable.
-      const dispAudit = find.audit('hidden-disp')
+      const dispAudit = auditNativeFind(find, 'hidden-disp')
       expect(dispAudit.total).toBe(0)
       expect(dispAudit.realMatches).toBe(0)
       expect(dispAudit.missing).toEqual([2])
@@ -1102,29 +1103,29 @@ describe('createNativeFind', () => {
 
     it('reports zero visible matches in audit when host or an ancestor is hidden via display:none, visibility:hidden, or hidden', () => {
       make({ rowCount: 1, rowsPerChunk: 1, getRowCells: () => ['alpha'] })
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
 
       host.style.display = 'none'
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       host.style.display = ''
 
       scroller.style.display = 'none'
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       scroller.style.display = ''
 
       host.style.visibility = 'hidden'
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       host.style.visibility = ''
 
       scroller.style.visibility = 'hidden'
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       scroller.style.visibility = ''
 
       scroller.hidden = true
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       scroller.hidden = false
 
-      expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+      expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
     })
 
     it('excludes chunks in audit when an author stylesheet sets display:none !important on an until-found ancestor or chunk', () => {
@@ -1134,21 +1135,21 @@ describe('createNativeFind', () => {
       try {
         // An ordinary hidden="until-found" ancestor remains searchable.
         scroller.setAttribute('hidden', 'until-found')
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
 
         // Author stylesheet setting display:none !important on that hidden="until-found" ancestor must hide matches.
         scroller.classList.add('hide-me')
         style.textContent = '.hide-me { display: none !important; }'
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // Removing the ancestor class restores findability.
         scroller.classList.remove('hide-me')
         scroller.removeAttribute('hidden')
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
 
         // Author stylesheet setting display:none !important on the chunk itself must also hide matches.
         style.textContent = '[data-sp-chunk="0"] { display: none !important; }'
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       } finally {
         scroller.classList.remove('hide-me')
         scroller.removeAttribute('hidden')
@@ -1169,35 +1170,35 @@ describe('createNativeFind', () => {
           :is(.a, .b, .c) { display: block !important; }
           .a.b { display: none !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // Reversed source order: .a.b still beats :is(.a, .b, .c) by specificity.
         style.textContent = `
           .a.b { display: none !important; }
           :is(.a, .b, .c) { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // :not(.x, .y, .z) has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins and hides the chunk.
         style.textContent = `
           .a.b { display: none !important; }
           :not(.x, .y, .z) { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // :where(...) always has specificity (0, 0, 0), even with nested parentheses and IDs.
         style.textContent = `
           div { display: none !important; }
           :where(#chunk-spec-test, :is(.a, .b.c)) { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // :is(.a, .a.b) takes the maximum argument specificity (0, 2, 0) and beats an earlier .a.b rule by source order.
         style.textContent = `
           .a.b { display: none !important; }
           :is(.a, .a.b) { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 1, total: 1, missing: [] })
 
         // :has(.x, .y, .z) on an until-found ancestor has max specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
         scroller.setAttribute('hidden', 'until-found')
@@ -1207,7 +1208,7 @@ describe('createNativeFind', () => {
           :has(.x, .y, .z) { display: block !important; }
           .a.b { display: none !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       } finally {
         scroller.removeAttribute('hidden')
         scroller.classList.remove('a', 'b')
@@ -1230,21 +1231,21 @@ describe('createNativeFind', () => {
           :is(.a, .x\\,.y.z) { display: none !important; }
           .a.b { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // Escaped comma class a,b inside :is(.a\,b, .x.y.z) keeps (0, 3, 0) and beats .a\,b.a (0, 2, 0).
         style.textContent = `
           :is(.a\\,b, .x.y.z) { display: none !important; }
           .a\\,b.a { display: block !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
 
         // Single escaped comma class :is(.a\,b, .c) has specificity (0, 1, 0), so .a.b (0, 2, 0) wins.
         style.textContent = `
           :is(.a\\,b, .c) { display: block !important; }
           .a.b { display: none !important; }
         `
-        expect(find.audit('alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
+        expect(auditNativeFind(find, 'alpha')).toMatchObject({ expected: 1, findable: 0, total: 0, missing: [0] })
       } finally {
         chunkEl.classList.remove('a', 'b', 'a,b')
         style.remove()
@@ -1278,7 +1279,7 @@ describe('createNativeFind', () => {
         expect(innerHost.hasAttribute('data-sp-host')).toBe(true)
 
         // Outer audit must not count matches from the nested instance's chunks or real rows.
-        expect(find.audit('inner')).toMatchObject({
+        expect(auditNativeFind(find, 'inner')).toMatchObject({
           expected: 0,
           expectedOccurrences: 0,
           findable: 0,
@@ -1289,7 +1290,7 @@ describe('createNativeFind', () => {
           extra: [],
           other: [],
         })
-        expect(find.audit('outer')).toMatchObject({
+        expect(auditNativeFind(find, 'outer')).toMatchObject({
           expected: 1,
           total: 1,
           realMatches: 1,
@@ -1297,7 +1298,7 @@ describe('createNativeFind', () => {
           duplicates: [],
           other: [],
         })
-        expect(inner.audit('inner')).toMatchObject({
+        expect(auditNativeFind(inner, 'inner')).toMatchObject({
           expected: 1,
           total: 1,
           missing: [],
@@ -1312,14 +1313,14 @@ describe('createNativeFind', () => {
         innerRow.innerHTML = '<span>inner</span>'
         inner.bandHost(0).append(innerRow)
 
-        expect(find.audit('inner')).toMatchObject({
+        expect(auditNativeFind(find, 'inner')).toMatchObject({
           expected: 0,
           total: 0,
           realMatches: 0,
           extra: [],
           other: [],
         })
-        expect(inner.audit('inner')).toMatchObject({
+        expect(auditNativeFind(inner, 'inner')).toMatchObject({
           expected: 1,
           total: 1,
           realMatches: 1,
@@ -1372,10 +1373,10 @@ describe('createNativeFind', () => {
         innerRow.innerHTML = '<span>INNER</span>'
         inner.bandHost(0).append(innerRow)
 
-        expect(find.audit('leftright')).toMatchObject({ expected: 0, findable: 0, total: 0, realMatches: 0, extra: [], other: [] })
+        expect(auditNativeFind(find, 'leftright')).toMatchObject({ expected: 0, findable: 0, total: 0, realMatches: 0, extra: [], other: [] })
         expect(rangeOfHit(outerRow, 'leftright', 0)).toBeNull()
-        expect(find.audit('left')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
-        expect(find.audit('right')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(auditNativeFind(find, 'left')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
+        expect(auditNativeFind(find, 'right')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [] })
         expect(rangeOfHit(outerRow, 'left', 0)?.toString()).toBe('left')
         expect(rangeOfHit(outerRow, 'right', 0)?.toString()).toBe('right')
       } finally {
@@ -1388,7 +1389,7 @@ describe('createNativeFind', () => {
       find.setRealBands([0])
       const h = find.bandHost(0)
       h.innerHTML = '<div data-row="0"><div><div>foo</div><div>bar</div></div></div>'
-      const a = find.audit('foobar')
+      const a = auditNativeFind(find, 'foobar')
       expect(a.total).toBe(0)
       expect(a.missing).toEqual([0])
     })
@@ -1396,7 +1397,7 @@ describe('createNativeFind', () => {
     it('does not count inert text, which the find bar skips, but counts other text of the page', () => {
       make()
       host.insertAdjacentHTML('beforeend', '<span inert>needle</span><span id="plain">needle</span>')
-      const a = find.audit('needle')
+      const a = auditNativeFind(find, 'needle')
       expect(a.other).toHaveLength(1)
       expect(a.other[0]).toContain('plain')
     })
@@ -1404,7 +1405,7 @@ describe('createNativeFind', () => {
     it('reports a chunk that no longer matches the data', () => {
       make()
       ;(chunk(4)!.firstChild as Text).data = 'changed'
-      const a = find.audit('needle')
+      const a = auditNativeFind(find, 'needle')
       expect(a.missing).toEqual([450, 451])
       expect(a.corrupt.length).toBeGreaterThan(0)
     })
@@ -1419,7 +1420,7 @@ describe('createNativeFind', () => {
         r.innerHTML = `<span>row ${i}</span><span>nee<mark>dle</mark></span>`
         h.append(r)
       }
-      expect(find.audit('needle')).toMatchObject({ total: 5, expectedOccurrences: 5, duplicates: [], missing: [] })
+      expect(auditNativeFind(find, 'needle')).toMatchObject({ total: 5, expectedOccurrences: 5, duplicates: [], missing: [] })
     })
   })
 
