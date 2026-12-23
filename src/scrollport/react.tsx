@@ -1,18 +1,42 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
   DEFAULT_ROWS_PER_CHUNK,
   chunkCount,
   chunkOfRow,
   createNativeFind,
+  indexTexts,
+  bandHostOf,
+  placeBandHost,
   rowsOfChunk,
+  type BandHosts,
   type NativeFind,
   type NativeFindBase,
   type NativeFindSource,
+  type PreparedIndex,
 } from './core'
+import { INERT_ATTR, useBrowserLayoutEffect, watchFastScroll } from './platform'
 import './scrollport.css'
 
-export type UseFindIndexOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'onActiveRow' | 'onReset'> &
+declare const process: { env: { NODE_ENV?: string } }
+
+const IS_DEV = (() => {
+  try {
+    return process.env.NODE_ENV !== 'production'
+  } catch {
+    return false
+  }
+})()
+
+/** Rebuilds in a row with a new accessor and the same rows, before the development warning. */
+const UNSTABLE_ACCESSOR_BUILDS = 3
+
+type HookOwned = 'host' | 'onReveal' | 'onActiveRow' | 'onReset' | 'bandHosts' | 'prepared'
+
+/** Where the rows of a band go. The elements stay the same when the index is built again. */
+export type BandTargets = { hostOf: (band: number) => HTMLElement }
+
+export type UseFindIndexOptions = Omit<NativeFindBase, HookOwned> &
   NativeFindSource & {
     /** Build the index. Default true. Use false while the host is not in the page. */
     enabled?: boolean
@@ -20,6 +44,13 @@ export type UseFindIndexOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'on
     viewBands: readonly number[]
     /** The columns that the real rows of `viewBands` draw (a table that draws only the columns in view). Pass a stable array. Default: all. */
     realCells?: readonly number[] | null
+    /**
+     * Make the index text in slices of about this many ms, so that a large index does not block input. The index is ready
+     * after the last slice. Ctrl+F or Cmd+F finishes it at once. Default 0: build it in one task.
+     */
+    sliceMs?: number
+    /** Called before the rows of a hit band are drawn, in the same synchronous update. */
+    onWillReveal?: (band: number) => void
     /** Called with the core object when it is ready, and with `null` when it is gone. */
     onFind?: (find: NativeFind | null) => void
   }
@@ -65,8 +96,9 @@ export function bandsOfRows(first: number, last: number, rowCount: number, rowsP
  * `HTMLElement | null` from a callback ref.
  *
  * Returns the core object (`null` until the index is built), `realBands`, the bands that you draw as real rows (the bands
- * in view, `viewBands`, and the band of the last find hit), and `pin`, the band of the last hit (`-1`: none). The band
- * `pin` draws all columns. Draw band `k` with `BandPortals`.
+ * in view, `viewBands`, and the band of the last find hit), `pin`, the band of the last hit (`-1`: none), `releasePin`, and
+ * `targets`. The band `pin` draws all columns. Draw the bands with `BandPortals`, and pass `targets` to keep the rows (and
+ * the focus in them) in place while the index is built again.
  */
 export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
   const {
@@ -80,6 +112,9 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
     enabled = true,
     viewBands,
     realCells = null,
+    collapseSpaces = false,
+    sliceMs = 0,
+    onWillReveal,
     onFind,
   } = options
   const per = rowsPerChunk ?? DEFAULT_ROWS_PER_CHUNK
@@ -87,7 +122,7 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
 
   const refTarget = isRefObject(host)
   const [refHost, setRefHost] = useState<HTMLElement | null>(null)
-  useLayoutEffect(() => {
+  useBrowserLayoutEffect(() => {
     if (!refTarget) return
     const current = host.current
     if (current !== refHost) setRefHost(current)
@@ -96,14 +131,48 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
 
   // Model generation token: changes synchronously when any index-building input changes so stale pins discard immediately.
   const model = useMemo(
-    () => ({ hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk: per, sparseMaxChunks }),
-    [hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, per, sparseMaxChunks],
+    () => ({ hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, rowsPerChunk: per, sparseMaxChunks, collapseSpaces }),
+    [hostEl, enabled, rowCount, rowHeight, rowTop, getRowText, getRowCells, per, sparseMaxChunks, collapseSpaces],
   )
 
   const [findState, setFindState] = useState<{ core: NativeFind; model: object } | null>(null)
   const [pinState, setPinState] = useState<{ band: number; model: object } | null>(null)
   const onFindRef = useRef(onFind)
   onFindRef.current = onFind
+  const onWillRevealRef = useRef(onWillReveal)
+  onWillRevealRef.current = onWillReveal
+  const sliceMsRef = useRef(sliceMs)
+  sliceMsRef.current = sliceMs
+
+  // The band hosts live as long as the host element, not as long as one index.
+  const bandTop = (band: number) => (rowTop ?? 0) + band * per * rowHeight
+  const bandTopRef = useRef(bandTop)
+  bandTopRef.current = bandTop
+  const store = useMemo(() => {
+    if (!enabled || !hostEl) return null
+    const hosts: BandHosts = new Map()
+    const hostOf = (band: number) => hosts.get(band) ?? bandHostOf(hostEl.ownerDocument, hosts, band, bandTopRef.current(band))
+    return { hosts, targets: { hostOf } satisfies BandTargets }
+  }, [enabled, hostEl])
+  useEffect(() => {
+    if (!store) return
+    return () => {
+      for (const el of store.hosts.values()) el.remove()
+    }
+  }, [store])
+
+  const lastSourceRef = useRef<{ model: typeof model; streak: number } | null>(null)
+  const warnUnstableAccessor = () => {
+    const prev = lastSourceRef.current
+    const streak = prev && prev.model !== model && isSameData(prev.model, model) ? prev.streak + 1 : 0
+    lastSourceRef.current = { model, streak }
+    if (streak === UNSTABLE_ACCESSOR_BUILDS) {
+      console.warn(
+        'Scrollport: getRowText or getRowCells is a new function on each render, so the find index is built again each time. ' +
+          'Keep the function stable, for example with useCallback.',
+      )
+    }
+  }
 
   useEffect(() => {
     if (!model.enabled || !model.hostEl || (!model.getRowText && !model.getRowCells)) {
@@ -111,27 +180,44 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
       setPinState((prev) => (prev ? null : prev))
       return
     }
-    const source: NativeFindSource = model.getRowCells ? { getRowCells: model.getRowCells } : { getRowText: model.getRowText! }
-    const core = createNativeFind({
-      ...source,
-      host: model.hostEl,
-      rowCount: model.rowCount,
-      rowHeight: model.rowHeight,
-      rowTop: model.rowTop,
-      rowsPerChunk: model.rowsPerChunk,
-      sparseMaxChunks: model.sparseMaxChunks,
-      // The browser is about to show a match in a hidden chunk. Draw the real rows now, before it scrolls to the match.
-      onReveal: (band) => flushSync(() => setPinState({ band, model })),
-      onReset: () => setPinState((prev) => (prev && prev.model === model ? null : prev)),
-    })
-    setFindState({ core, model })
-    setPinState((prev) => (prev && prev.model !== model ? null : prev))
-    onFindRef.current?.(core)
+    const target = model.hostEl
+    const rows: NativeFindSource = model.getRowCells ? { getRowCells: model.getRowCells } : { getRowText: model.getRowText! }
+    const source = { ...rows, rowCount: model.rowCount, rowsPerChunk: model.rowsPerChunk, collapseSpaces: model.collapseSpaces }
+    if (IS_DEV) warnUnstableAccessor()
+
+    let core: NativeFind | null = null
+    const build = (prepared?: PreparedIndex) => {
+      core = createNativeFind({
+        ...source,
+        host: target,
+        rowHeight: model.rowHeight,
+        rowTop: model.rowTop,
+        sparseMaxChunks: model.sparseMaxChunks,
+        bandHosts: store?.hosts,
+        prepared,
+        // The browser is about to show a match in a hidden chunk. Draw the real rows now, before it scrolls to the match.
+        onReveal: (band) =>
+          flushSync(() => {
+            onWillRevealRef.current?.(band)
+            setPinState({ band, model })
+          }),
+        onReset: () => setPinState((prev) => (prev && prev.model === model ? null : prev)),
+      })
+      setFindState({ core, model })
+      setPinState((prev) => (prev && prev.model !== model ? null : prev))
+      onFindRef.current?.(core)
+    }
+
+    let stopSlices = () => {}
+    if (sliceMsRef.current > 0) stopSlices = buildInSlices(target, indexTexts(source), sliceMsRef.current, build)
+    else build()
     return () => {
+      stopSlices()
+      if (!core) return
       core.destroy()
       onFindRef.current?.(null)
     }
-  }, [model])
+  }, [model, store]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const find = findState && findState.model === model ? findState.core : null
   const activePin =
@@ -154,7 +240,9 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
   } | null>(null)
 
   // Sync the real bands with the index in the same commit as the DOM update, and resync partial rows after any redraw that replaces a `[data-row]` element.
-  useLayoutEffect(() => {
+  useBrowserLayoutEffect(() => {
+    // No index owns the band hosts yet: put them in the page here, in band order.
+    if (!find && store && hostEl) for (const k of realBands) placeBandHost(hostEl, store.hosts, k, bandTop(k))
     const prev = lastSyncRef.current
     const changed =
       !prev ||
@@ -168,15 +256,74 @@ export function useFindIndex(host: HostTarget, options: UseFindIndexOptions) {
     find?.setRealBands(realBands, realCells, activePin >= 0 ? [activePin] : [])
   })
 
-  return { find, realBands, pin: activePin }
+  const releasePin = useCallback(() => setPinState(null), [])
+  return { find, realBands, pin: activePin, releasePin, targets: store?.targets ?? null }
+}
+
+type AccessorModel = Pick<NativeFindBase, 'rowCount' | 'rowHeight' | 'rowTop' | 'rowsPerChunk'> & {
+  hostEl: HTMLElement | null
+  getRowText?: (row: number) => string
+  getRowCells?: (row: number) => readonly string[]
+}
+
+/** Two models that differ only in the identity of the accessor: the first, middle and last row read the same. */
+function isSameData(a: AccessorModel, b: AccessorModel): boolean {
+  if (a.hostEl !== b.hostEl || a.rowCount !== b.rowCount || a.rowHeight !== b.rowHeight || a.rowTop !== b.rowTop) return false
+  if (a.rowCount === 0 || a.rowsPerChunk !== b.rowsPerChunk) return false
+  if (a.getRowText === b.getRowText && a.getRowCells === b.getRowCells) return false
+  const read = (m: AccessorModel, row: number) => (m.getRowCells ? m.getRowCells(row).join('\t') : m.getRowText?.(row))
+  try {
+    return [0, a.rowCount >> 1, a.rowCount - 1].every((row) => read(a, row) === read(b, row))
+  } catch {
+    return false // the old accessor may read rows that are gone
+  }
+}
+
+/** Run `work` in slices of `sliceMs`, then call `done`. Ctrl+F or Cmd+F finishes it at once. Returns a cancel function. */
+function buildInSlices(
+  host: HTMLElement,
+  work: Generator<void, string[], void>,
+  sliceMs: number,
+  done: (prepared: PreparedIndex) => void,
+): () => void {
+  const win = host.ownerDocument.defaultView as Window
+  let ms = 0
+  let timer = 0
+  const cancel = () => {
+    win.clearTimeout(timer)
+    win.removeEventListener('keydown', onKey, true)
+  }
+  const run = (budget: number) => {
+    const start = win.performance.now()
+    let step = work.next()
+    while (!step.done && win.performance.now() - start < budget) step = work.next()
+    ms += win.performance.now() - start
+    if (step.done) {
+      cancel()
+      done({ texts: step.value, ms })
+    } else {
+      timer = win.setTimeout(run, 0, sliceMs)
+    }
+  }
+  const onKey = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+      win.clearTimeout(timer)
+      run(Infinity)
+    }
+  }
+  win.addEventListener('keydown', onKey, true)
+  run(sliceMs)
+  return cancel
 }
 
 /**
  * Draws the rows of each real band into the band host of the core (a portal). `render(band, firstRow, endRow)` returns
- * the rows. Before the core exists, the band is drawn in its own box in place, so that the first paint is not empty.
+ * the rows. Before a host element exists, the band is drawn in its own box in place, so that the first paint is not empty.
+ * With `targets` from `useFindIndex`, the rows stay mounted while the index is built again.
  */
 export function BandPortals({
   find,
+  targets,
   bands,
   render,
   rowCount,
@@ -185,6 +332,7 @@ export function BandPortals({
   rowsPerChunk = DEFAULT_ROWS_PER_CHUNK,
 }: {
   find: NativeFind | null
+  targets?: BandTargets | null
   bands: readonly number[]
   render: (band: number, first: number, end: number) => ReactNode
   rowCount: number
@@ -199,12 +347,13 @@ export function BandPortals({
         if (!Number.isSafeInteger(k) || k < 0 || k >= maxChunks) return null
         const [first, end] = rowsOfChunk(k, rowCount, rowsPerChunk)
         if (first >= end) return null
+        if (targets) return createPortal(render(k, first, end), targets.hostOf(k), String(k))
         if (find && k < find.chunkCount) return createPortal(render(k, first, end), find.bandHost(k), String(k))
         return (
           <div
             key={k}
             data-sp-band-fallback={k}
-            style={{ position: 'absolute', left: 0, top: rowTop + first * rowHeight, minWidth: '100%', width: 'max-content', zIndex: 1 }}
+            style={{ position: 'absolute', insetInlineStart: 0, top: rowTop + first * rowHeight, minWidth: '100%', width: 'max-content', zIndex: 1 }}
           >
             {render(k, first, end)}
           </div>
@@ -216,12 +365,14 @@ export function BandPortals({
 
 type View = { first: number; end: number }
 
-export type UseNativeFindOptions = Omit<NativeFindBase, 'host' | 'onReveal' | 'onActiveRow' | 'onReset' | 'rowTop'> &
+export type UseNativeFindOptions = Omit<NativeFindBase, HookOwned | 'rowTop'> &
   NativeFindSource & {
     /** The columns that the real rows of visible bands draw. Pass a stable array. Default: all. */
     realCells?: readonly number[] | null
     /** Rows to draw above and below the rows in view. Default 4. */
     overscan?: number
+    /** See `UseFindIndexOptions`. */
+    sliceMs?: number
     /** Called with the core object when it is ready, and with `null` when it is gone. */
     onFind?: (find: NativeFind | null) => void
   }
@@ -280,18 +431,18 @@ export function useNativeFind(options: UseNativeFindOptions) {
     }
     measure()
     scroller.addEventListener('scroll', schedule, { passive: true })
-    const resize = new ResizeObserver(schedule)
-    resize.observe(scroller)
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+    resize?.observe(scroller)
     return () => {
       cancelAnimationFrame(frame)
       scroller.removeEventListener('scroll', schedule)
-      resize.disconnect()
+      resize?.disconnect()
     }
   }, [scrollerEl, rowCount, rowHeight, overscan])
 
   const viewBands = useMemo(() => bandsOfRows(view.first, view.end - 1, rowCount, per), [view.first, view.end, rowCount, per])
-  const { find, realBands, pin } = useFindIndex(hostEl, { ...options, viewBands })
-  return { scrollerRef, hostRef, find, realBands, pin, rowsPerChunk: per }
+  const { find, realBands, pin, targets } = useFindIndex(hostEl, { ...options, viewBands })
+  return { scrollerRef, hostRef, find, realBands, pin, targets, rowsPerChunk: per }
 }
 
 export type NativeFindGridProps = {
@@ -305,6 +456,8 @@ export type NativeFindGridProps = {
   height?: CSSProperties['height']
   id?: string
   className?: string
+  /** Name of the table for assistive technology. */
+  ariaLabel?: string
   /** Called with the core object when it is ready, and with `null` when it is gone. */
   onFind?: (find: NativeFind | null) => void
   /** Render a viewport-bounded shimmering skeleton backdrop behind virtual rows during fast scrolling. Default true. */
@@ -314,7 +467,12 @@ export type NativeFindGridProps = {
 const GRID_SKELETON_MIN_ROWS = 12
 const GRID_SKELETON_MAX_ROWS = 120
 const GRID_SKELETON_WIDTHS = [68, 52, 76, 60, 82, 48, 72, 58] as const
-const INERT_ATTR = { inert: '' as unknown as boolean }
+/** Above this row count the index text is made in slices, so that it does not block input. */
+const SLICE_ROWS = 10_000
+const SLICE_MS = 12
+
+/** The slice budget for a row count. Small lists build at once. */
+export const sliceMsFor = (rowCount: number): number => (rowCount > SLICE_ROWS ? SLICE_MS : 0)
 
 /**
  * A virtual grid with native find. The rows near the view are real cells that the find bar matches. The text of all
@@ -330,14 +488,20 @@ export function NativeFindGrid(props: NativeFindGridProps) {
     height = 'min(960px, 60vh)',
     id,
     className,
+    ariaLabel,
     onFind,
     skeletonBackdrop = true,
   } = props
   const indent = 8
-  const f = useNativeFind({ rowCount, rowHeight, getRowCells: getRow, onFind })
+  const f = useNativeFind({ rowCount, rowHeight, getRowCells: getRow, sliceMs: sliceMsFor(rowCount), onFind })
   const [viewportHeight, setViewportHeight] = useState(640)
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    const scroller = f.scrollerRef.current
+    return scroller ? watchFastScroll(scroller) : undefined
+  }, [f.scrollerRef])
+
+  useBrowserLayoutEffect(() => {
     const scroller = f.scrollerRef.current
     if (!scroller) return
     const measure = () => {
@@ -360,7 +524,15 @@ export function NativeFindGrid(props: NativeFindGridProps) {
 
   return (
     <div ref={f.scrollerRef} id={id} className={`sp-grid${className ? ` ${className}` : ''}`} style={{ height }}>
-      <div ref={f.hostRef} className="sp-host" style={{ height: rowCount * rowHeight, minWidth: columns * columnWidth + indent }}>
+      <div
+        ref={f.hostRef}
+        className="sp-host"
+        role="table"
+        aria-label={ariaLabel}
+        aria-rowcount={rowCount}
+        aria-colcount={columns}
+        style={{ height: rowCount * rowHeight, minWidth: columns * columnWidth + indent }}
+      >
         {backdropRowCount > 0 ? (
           <div className="sp-skeleton-track" data-skeleton-backdrop="grid" aria-hidden="true" {...INERT_ATTR}>
             <div className="sp-skeleton-sticky" aria-hidden="true" {...INERT_ATTR}>
@@ -396,6 +568,7 @@ export function NativeFindGrid(props: NativeFindGridProps) {
         ) : null}
         <BandPortals
           find={f.find}
+          targets={f.targets}
           bands={f.realBands}
           rowCount={rowCount}
           rowHeight={rowHeight}
@@ -407,11 +580,13 @@ export function NativeFindGrid(props: NativeFindGridProps) {
                 <div
                   key={i}
                   data-row={i}
+                  role="row"
+                  aria-rowindex={i + 1}
                   className={`sp-row${i % 2 ? ' sp-row-odd' : ''}`}
                   style={{ height: rowHeight, lineHeight: `${rowHeight - 1}px` }}
                 >
                   {getRow(i).map((cell, c) => (
-                    <span key={c} className="sp-cell" style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}>
+                    <span key={c} role="cell" aria-colindex={c + 1} className="sp-cell" style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}>
                       {cell}
                     </span>
                   ))}

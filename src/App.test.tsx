@@ -2,7 +2,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import App, { highlightText } from './App'
-import { rangeOfHit, type NativeFindAudit } from './scrollport/core'
+import type { NativeFindAudit } from './scrollport/audit'
+import { rangeOfHit } from './scrollport/core'
 
 type FindTestGlobal = {
   check: (query: string) => NativeFindAudit
