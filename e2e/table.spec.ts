@@ -83,12 +83,18 @@ test('a group toggle keeps the focus', async ({ page }) => {
 test('the header stays over its columns, and the sticky columns stay at the edge', async ({ page }) => {
   await open(page, 'table', '&rows=300')
   await scroller(page).evaluate((el) => el.scrollTo(1500, 2000))
-  await expect(page.locator('.department-sticky-overlay')).toBeVisible()
+  // The wrapper has no height, so that it takes no space. Its row is what the user sees.
+  const row = page.locator('.department-sticky-overlay [role="row"]')
+  await expect(row).toBeVisible()
+  const header = (await page.locator('.header-row').boundingBox())!
+  expect(Math.abs((await row.boundingBox())!.y - (header.y + header.height))).toBeLessThanOrEqual(1)
   const lefts = (selector: string) =>
     page.locator(selector).evaluateAll((cells) => cells.map((cell) => [cell.getAttribute('aria-colindex'), Math.round(cell.getBoundingClientRect().left)]))
-  const head = await lefts('.header-row [role="columnheader"]')
-  expect(head[0]).toEqual(['1', 0])
-  expect(await lefts('.department-sticky-overlay [role="cell"]')).toEqual(head)
+  await expect(async () => {
+    const head = await lefts('.header-row [role="columnheader"]')
+    expect(head[0]).toEqual(['1', 0])
+    expect(await lefts('.department-sticky-overlay [role="cell"]')).toEqual(head)
+  }).toPass({ timeout: 5000 })
 })
 
 for (const dir of ['ltr', 'rtl'] as const) {
