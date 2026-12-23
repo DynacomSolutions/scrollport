@@ -58,12 +58,24 @@ export type NumberFormat = (key: NumericKey, value: number) => string
 
 /** Number formats with the decimals that the records need. They stay the same for each filter of the same records. */
 export function numberFormatOf(records: readonly UserRecord[]): NumberFormat {
-  const formatters = Object.fromEntries(
+  const formats = Object.fromEntries(
     NUMERIC_KEYS.map((key) => {
       const digits = records.reduce((max, record) => Math.max(max, decimalsOf(record[key])), 0)
       const money: Intl.NumberFormatOptions = MONEY_KEYS.has(key) ? { style: 'currency', currency: 'USD' } : {}
-      return [key, new Intl.NumberFormat('en-US', { ...money, minimumFractionDigits: digits, maximumFractionDigits: digits })]
+      const intl = new Intl.NumberFormat('en-US', { ...money, minimumFractionDigits: digits, maximumFractionDigits: digits })
+      const symbol = MONEY_KEYS.has(key) ? '$' : ''
+      const unit = key === 'conversionRate' ? '%' : ''
+      return [
+        key,
+        (value: number) => {
+          // `Intl` is slow for a search in 100,000 rows. It is needed only when the value must be rounded.
+          if (!Number.isFinite(value) || Math.abs(value) >= 1e15 || decimalsOf(value) > digits) return intl.format(value) + unit
+          const [whole, fraction] = Math.abs(value).toFixed(digits).split('.')
+          const grouped = whole.replace(/\B(?=(?:\d{3})+$)/g, ',')
+          return `${value < 0 ? '-' : ''}${symbol}${grouped}${fraction ? `.${fraction}` : ''}${unit}`
+        },
+      ]
     }),
-  ) as Record<NumericKey, Intl.NumberFormat>
-  return (key, value) => `${formatters[key].format(value)}${key === 'conversionRate' ? '%' : ''}`
+  ) as Record<NumericKey, (value: number) => string>
+  return (key, value) => formats[key](value)
 }

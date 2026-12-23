@@ -60,11 +60,43 @@ describe('search', () => {
     expect(state.pills.map((item) => item.values)).toEqual([['Active', 'Pending']])
     expect(sorting).toEqual([])
   })
+
+  it('reads a repeated value or sort field once, so a crafted link stays cheap', () => {
+    const query = `?users.city=${'Oslo,'.repeat(500)}Berlin&users.revenue=9&users.revenue=9&users.sort=plan:asc,plan:desc,email:asc,plan:asc`
+    const { search: state, sorting } = readUrl('users', query)
+    expect(state.pills.map((item) => [item.columnId, item.value])).toEqual([['city', 'Oslo OR Berlin'], ['revenue', '9']])
+    expect(sorting).toEqual([{ id: 'plan', desc: false }, { id: 'email', desc: false }])
+  })
+
+  it('formats a number once for all values, and checks each list option once', () => {
+    let formatted = 0
+    const counted = searchColumnsOf(records, (key, value) => (formatted++, number(key, value)))
+    const values = Array.from({ length: 50 }, (_, i) => String(99_999_000 + i))
+    const run = (...pills: OmniSearchPill[]) => searchRecords(records, { globalQuery: '', pills }, counted)
+    expect(run(pill('revenue', ...values)).records).toEqual([])
+    expect(formatted).toBe(records.length)
+
+    const city = counted.find((column) => column.id === 'city')!
+    let reads = 0
+    const folded = { ...city, getValue: (row: (typeof records)[number]) => ({ toString: () => (reads++, row.city) }).toString() }
+    expect(searchRecords(records, { globalQuery: '', pills: [pill('city', 'Oslo', 'Berlin')] }, [folded]).records).toEqual(
+      records.filter((row) => row.city === 'Oslo' || row.city === 'Berlin'),
+    )
+    expect(reads).toBeLessThanOrEqual(records.length + city.enumOptions!.length)
+  })
 })
 
 describe('format', () => {
   it('BUG-15: shows a date on the same day in every time zone', () => {
     expect(formatDate('2026-01-01')).toBe('Jan 01, 2026')
+  })
+
+  it('gives the same number text as Intl', () => {
+    const intl = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const cents = numberFormatOf([{ ...records[0], revenue: 0.25 }])
+    for (const value of [0, 0.5, 7, 999, 1000, 1234.5, -1234.56, 1234567.89, -999999, 12.345, 1.005, 1e15, 2e21, NaN]) {
+      expect(cents('revenue', value)).toBe(intl.format(value))
+    }
   })
 
   it('SEC-4: links only to web addresses', () => {

@@ -54,13 +54,31 @@ export function searchColumnsOf(records: readonly UserRecord[], number: NumberFo
 
 type Matcher = (row: UserRecord, column: SearchColumn) => boolean
 
-function matcherOf(query: string): Matcher {
-  const needle = foldText(query.trim())
-  // Number formats are slow, and a word is never in one.
-  const canBeNumber = /^[\d\s$,.%-]+$/.test(needle)
+/** Matches a row when its cell has one of the values. The text of the cell is made once for all values. */
+function matcherOf(values: readonly string[]): Matcher {
+  const needles = [...new Set(values.map((value) => foldText(value.trim())))]
+  // A word is never in a number format.
+  const numberNeedles = needles.filter((needle) => /^[\d\s$,.%-]+$/.test(needle))
   return (row, column) => {
-    if (foldText(String(column.getValue(row) ?? '')).includes(needle)) return true
-    return Boolean(column.shown && (column.kind !== 'number' || canBeNumber) && foldText(column.shown(row)).includes(needle))
+    const value = foldText(String(column.getValue(row) ?? ''))
+    if (needles.some((needle) => value.includes(needle))) return true
+    const shownNeedles = column.kind === 'number' ? numberNeedles : needles
+    if (!column.shown || shownNeedles.length === 0) return false
+    const shown = foldText(column.shown(row))
+    return shownNeedles.some((needle) => shown.includes(needle))
+  }
+}
+
+/** The filter of one field. A list has few different values, so each of them is checked once. */
+function filterOf(column: SearchColumn, values: readonly string[]): (row: UserRecord) => boolean {
+  const matches = matcherOf(values)
+  if (column.kind !== 'enum') return (row) => matches(row, column)
+  const known = new Map<unknown, boolean>()
+  return (row) => {
+    const value = column.getValue(row)
+    let result = known.get(value)
+    if (result === undefined) known.set(value, (result = matches(row, column)))
+    return result
   }
 }
 
@@ -79,14 +97,14 @@ export function searchRecords(records: readonly UserRecord[], state: OmniSearchS
   const query = rawQueryOf(state)
   const filters = state.pills.flatMap((pill) => {
     const column = columns.find((item) => item.id === pill.columnId)
-    const matchers = valuesOf(pill).map(matcherOf)
-    return column && matchers.length > 0 ? [{ column, matchers }] : []
+    const values = valuesOf(pill)
+    return column && values.length > 0 ? [{ column, matches: filterOf(column, values) }] : []
   })
   if (!query && filters.length === 0) return { records, openIds: [] }
 
-  const matchesQuery = matcherOf(query)
+  const matchesQuery = matcherOf([query])
   const found = records.filter(
-    (row) => filters.every(({ column, matchers }) => matchers.some((matches) => matches(row, column))) && (!query || columns.some((column) => matchesQuery(row, column))),
+    (row) => filters.every(({ matches }) => matches(row)) && (!query || columns.some((column) => matchesQuery(row, column))),
   )
 
   const inGroup = columns.filter((column) => column.id !== 'department')
@@ -113,7 +131,7 @@ export function readUrl(tableId: string, query: string): UrlState {
   const pills = Object.keys(FIELD_LABELS).flatMap((columnId): OmniSearchPill[] => {
     const all = params.getAll(`${tableId}.${columnId}`)
     // Old links hold all options of a list in one parameter, with commas.
-    const values = (isEnumId(columnId) ? all.flatMap((value) => value.split(',')) : all).map((value) => value.trim()).filter(Boolean)
+    const values = [...new Set((isEnumId(columnId) ? all.flatMap((value) => value.split(',')) : all).map((value) => value.trim()).filter(Boolean))]
     if (values.length === 0) return []
     const isList = isEnumId(columnId) || values.length > 1
     return [{ columnId, label: FIELD_LABELS[columnId], value: values.join(' OR '), values: isList ? values : undefined }]
@@ -124,6 +142,8 @@ export function readUrl(tableId: string, query: string): UrlState {
     .split(',')
     .map((item) => item.trim().split(':'))
     .filter(([id, direction]) => isField(id) && (direction === 'asc' || direction === 'desc'))
+    // A field sorts once: a second entry has no effect on the order, but each entry costs time.
+    .filter(([id], index, all) => all.findIndex((entry) => entry[0] === id) === index)
     .map(([id, direction]) => ({ id, desc: direction === 'desc' }))
 
   const scrollX = of('xScroll').toLowerCase()
