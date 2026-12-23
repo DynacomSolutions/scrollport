@@ -1141,8 +1141,8 @@ export function createNativeFind(options: NativeFindOptions): NativeFind {
       win.removeEventListener('keydown', onKey, true)
       win.cancelAnimationFrame(hideFrame)
       hideFrame = 0
-      for (const k of [...bandObservers.keys()]) unobserveBand(k)
-      for (const k of [...rowChunks.keys()]) clearRowChunks(k)
+      for (const k of bandObservers.keys()) unobserveBand(k)
+      for (const k of rowChunks.keys()) clearRowChunks(k)
       rowChunkMeta.clear()
       for (const c of chunks) c.remove()
       if (!options.bandHosts) {

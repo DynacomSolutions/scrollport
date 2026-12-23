@@ -15,6 +15,7 @@ recs.sort((x, y) => order[x.browser] - order[y.browser] || vorder[x.variant] - v
 const clean = (m) => {
   if (!m) return ''
   if (/Host system is missing dependencies/.test(m)) return 'missing system deps (libicu74, libflite1)'
+  // oxlint-disable-next-line no-control-regex -- it removes terminal colour codes
   const line = String(m).replace(/\x1b\[[0-9;]*m/g, '').replace(/\[\d+m/g, '').split('\n').map((l) => l.trim()).find((l) => /[A-Za-z0-9]/.test(l) && !/^[\u2500-\u257f\s]+$/.test(l) && !/^Call log:?$/.test(l)) || ''
   const one = line.replace(/\|/g, '/')
   return one.length > 80 ? one.slice(0, 77) + '...' : one

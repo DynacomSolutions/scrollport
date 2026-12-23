@@ -3,5 +3,7 @@
   try {
     var pref = localStorage.getItem('dynacom-theme')
     if (pref === 'light' || pref === 'dark') document.documentElement.dataset.theme = pref
-  } catch (e) {}
+  } catch {
+    // Storage can be blocked. The system theme applies.
+  }
 })()

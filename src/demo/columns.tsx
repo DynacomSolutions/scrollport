@@ -123,7 +123,7 @@ export function columnsOf(number: NumberFormat): ColumnDef<TableRow>[] {
         <div className="user-cell">
           <img src={row.original.avatarUrl} alt="" loading="lazy" />
           <div className="user-text">
-            <span className="user-primary">
+            <span className="user-primary" dir="ltr">
               <Highlight text={`@${row.original.username}`} />
             </span>{' '}
             <span className="user-secondary">

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { once } from 'node:events'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { CHUNK, ROW_H, COL_W, COLS, TOKEN_COL, token } from './common.mjs'
+import { CHUNK, ROW_H, COL_W, COLS, token } from './common.mjs'
 
 const first = ['Ava','Liam','Noah','Emma','Olivia','Elijah','Mia','Sophia','James','Lucas','Amelia','Isabella','Ethan','Mason','Harper','Evelyn','Benjamin','Charlotte']
 const last = ['Turner','Rivera','Patel','Brooks','Nguyen','Bennett','Campbell','Morris','Hughes','Parker','Edwards','Reed','Kelly','Diaz','Ward','Mitchell','Bailey']
