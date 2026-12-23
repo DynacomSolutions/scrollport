@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEventHandler } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 
 export const RAW_SEARCH_PILL_ID = '__omni_raw_search__'
 
@@ -24,417 +24,243 @@ export type OmniSearchState = {
 
 type OmniSearchBarProps<TData> = {
   columns: OmniSearchColumn<TData>[]
+  /** Called with the filters. While the user types a value, it is called after a short pause. */
   onChange: (next: OmniSearchState) => void
   initialState?: OmniSearchState
 }
 
-type MainSuggestion<TData> =
-  | { kind: 'raw'; query: string }
-  | { kind: 'field'; column: OmniSearchColumn<TData> }
+type Suggestion = { key: string; label: string; hint: string; isSelected?: boolean; select: () => void }
 
-function includesInsensitive(value: string, query: string): boolean {
-  return value.toLowerCase().includes(query.toLowerCase())
-}
+const TYPING_PAUSE_MS = 200
+
+const fold = (text: string) => text.toLowerCase()
+const includesText = (value: string, query: string) => fold(value).includes(fold(query))
+const isSameText = (a: string, b: string) => fold(a) === fold(b)
+const isEmpty = (pill: OmniSearchPill) => pill.value.trim() === '' && !pill.values?.length
+
+/** Enter and the arrow keys belong to the input method while it composes a word. */
+const isComposing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229
+const isAtStart = (input: HTMLInputElement) => input.selectionStart === 0 && input.selectionEnd === 0
 
 export function OmniSearchBar<TData>({ columns, onChange, initialState }: OmniSearchBarProps<TData>) {
-  const globalInputRef = useRef<HTMLInputElement>(null)
-  const pillInputRef = useRef<HTMLInputElement>(null)
+  const id = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const optionRef = useRef<HTMLButtonElement>(null)
 
-  const [isFocused, setIsFocused] = useState(false)
-  const [globalQueryDraft, setGlobalQueryDraft] = useState(() => initialState?.globalQuery ?? '')
   const [pills, setPills] = useState<OmniSearchPill[]>(() => initialState?.pills ?? [])
-  const [activePillIndex, setActivePillIndex] = useState<number | null>(null)
-  const [editingPillIndex, setEditingPillIndex] = useState<number | null>(null)
-  const [editingInput, setEditingInput] = useState('')
-  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
+  const [query, setQuery] = useState(() => initialState?.globalQuery ?? '')
+  const [isFocused, setIsFocused] = useState(false)
+  const [isDismissed, setIsDismissed] = useState(false)
+  /** The pill that the arrow keys selected. */
+  const [activePill, setActivePill] = useState<number | null>(null)
+  const [editing, setEditing] = useState<{ index: number; input: string } | null>(null)
+  const [suggestionIndex, setSuggestionIndex] = useState(0)
+  /** A new object moves the focus to the input that the next draw shows. */
+  const [focusRequest, setFocusRequest] = useState<object | null>(null)
 
-  const editingPill = editingPillIndex !== null ? pills[editingPillIndex] ?? null : null
-  const editingColumn = useMemo(
-    () => (editingPill ? columns.find((column) => column.id === editingPill.columnId) ?? null : null),
-    [columns, editingPill],
-  )
-  const isEditingEnum = !!editingColumn && editingColumn.kind === 'enum'
-
-  const fieldSuggestions = useMemo(() => {
-    if (editingPill) {
-      return [] as OmniSearchColumn<TData>[]
-    }
-    const query = globalQueryDraft.trim()
-    if (!query) {
-      return [] as OmniSearchColumn<TData>[]
-    }
-    return columns.filter((column) => includesInsensitive(column.label, query)).slice(0, 8)
-  }, [columns, editingPill, globalQueryDraft])
-
-  const mainSuggestions = useMemo<MainSuggestion<TData>[]>(() => {
-    if (editingPill) {
-      return []
-    }
-    const query = globalQueryDraft.trim()
-    if (!query) {
-      return []
-    }
-    return [{ kind: 'raw', query }, ...fieldSuggestions.map((column) => ({ kind: 'field' as const, column }))]
-  }, [editingPill, fieldSuggestions, globalQueryDraft])
-
-  const enumSuggestions = useMemo(() => {
-    if (!isEditingEnum || !editingColumn) {
-      return [] as string[]
-    }
-    const query = editingInput.trim()
-    const options = editingColumn.enumOptions ?? []
-    if (!query) {
-      return options.slice(0, 16)
-    }
-    return options.filter((option) => includesInsensitive(option, query)).slice(0, 16)
-  }, [editingColumn, editingInput, isEditingEnum])
-
-  const selectedEnumValues = useMemo(() => {
-    if (!editingPill || !isEditingEnum) {
-      return [] as string[]
-    }
-    return editingPill.values ?? []
-  }, [editingPill, isEditingEnum])
-
-  const suggestionCount = editingPill ? enumSuggestions.length : mainSuggestions.length
+  const editedPill = editing ? pills[editing.index] : undefined
+  const editedColumn = editedPill && columns.find((column) => column.id === editedPill.columnId)
+  const isEditingEnum = editedColumn?.kind === 'enum'
+  const isTypingValue = Boolean(editing) && !isEditingEnum
 
   useEffect(() => {
-    setActiveSuggestionIndex(suggestionCount > 0 ? 0 : -1)
-  }, [suggestionCount])
-
-  useEffect(() => {
-    onChange({
-      globalQuery: '',
-      pills,
-    })
-  }, [onChange, pills])
-
-  const focusGlobalInput = () => {
-    requestAnimationFrame(() => {
-      globalInputRef.current?.focus()
-    })
-  }
-
-  const focusPillInput = () => {
-    requestAnimationFrame(() => {
-      pillInputRef.current?.focus()
-      pillInputRef.current?.setSelectionRange(pillInputRef.current.value.length, pillInputRef.current.value.length)
-    })
-  }
-
-  const removePillAt = (index: number) => {
-    setPills((current) => current.filter((_, pillIndex) => pillIndex !== index))
-
-    setActivePillIndex((current) => {
-      if (current === null) {
-        return null
-      }
-      if (current === index) {
-        return index > 0 ? index - 1 : null
-      }
-      if (current > index) {
-        return current - 1
-      }
-      return current
-    })
-
-    setEditingPillIndex((current) => {
-      if (current === null) {
-        return null
-      }
-      if (current === index) {
-        focusGlobalInput()
-        return null
-      }
-      if (current > index) {
-        return current - 1
-      }
-      return current
-    })
-  }
-
-  const startEditingPill = (index: number) => {
-    const pill = pills[index]
-    if (!pill) {
+    const report = () => onChange({ globalQuery: '', pills })
+    if (!isTypingValue) {
+      report()
       return
     }
-    const column = columns.find((item) => item.id === pill.columnId)
-    const enumField = column?.kind === 'enum'
+    const timer = setTimeout(report, TYPING_PAUSE_MS)
+    return () => clearTimeout(timer)
+  }, [onChange, pills, isTypingValue])
 
-    setEditingPillIndex(index)
-    setActivePillIndex(null)
-    setIsFocused(true)
-    setActiveSuggestionIndex(0)
-    setEditingInput(enumField ? '' : pill.value)
-    focusPillInput()
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!focusRequest || !input) return
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [focusRequest])
+
+  const showInput = (next: { active?: number | null; editing?: typeof editing } = {}) => {
+    setActivePill(next.active ?? null)
+    setEditing(next.editing ?? null)
+    setSuggestionIndex(0)
+    setIsDismissed(false)
+    setFocusRequest({})
   }
 
-  const selectField = (column: OmniSearchColumn<TData>) => {
-    const withoutExisting = pills.filter((pill) => pill.columnId !== column.id)
-    const newIndex = withoutExisting.length
-    setPills([
-      ...withoutExisting,
-      {
-        columnId: column.id,
-        label: column.label,
-        value: '',
-        values: column.kind === 'enum' ? [] : undefined,
-      },
-    ])
-    setGlobalQueryDraft('')
-    setActivePillIndex(null)
-    setEditingPillIndex(newIndex)
-    setEditingInput('')
-    setIsFocused(true)
-    focusPillInput()
+  const editPill = (index: number) => {
+    const isEnum = columns.find((column) => column.id === pills[index].columnId)?.kind === 'enum'
+    showInput({ editing: { index, input: isEnum ? '' : pills[index].value } })
   }
 
-  const updateEditingValue = (nextValue: string) => {
-    setEditingInput(nextValue)
-    if (editingPillIndex === null || isEditingEnum) {
-      return
-    }
-    setPills((current) =>
-      current.map((pill, index) =>
-        index === editingPillIndex
-          ? {
-              ...pill,
-              value: nextValue,
-            }
-          : pill,
-      ),
-    )
+  const removePill = (index: number) => {
+    setPills(pills.filter((_, i) => i !== index))
+    showInput({ active: index > 0 ? index - 1 : null })
   }
 
-  const toggleEnumOption = (option: string) => {
-    if (editingPillIndex === null || !isEditingEnum) {
-      return
-    }
-
-    setPills((current) =>
-      current.map((pill, index) => {
-        if (index !== editingPillIndex) {
-          return pill
-        }
-        const existing = pill.values ?? []
-        const exists = existing.some((item) => item.toLowerCase() === option.toLowerCase())
-        const values = exists ? existing.filter((item) => item.toLowerCase() !== option.toLowerCase()) : [...existing, option]
-        return {
-          ...pill,
-          values,
-          value: values.join(' OR '),
-        }
-      }),
-    )
+  /** Stop the edit. A filter without a value goes away. */
+  const endEdit = () => {
+    setPills((current) => (current.some(isEmpty) ? current.filter((pill) => !isEmpty(pill)) : current))
+    setEditing(null)
   }
 
-  const commitEditingPill = () => {
-    if (editingPillIndex !== null && !isEditingEnum) {
-      setPills((current) =>
-        current.map((pill, index) =>
-          index === editingPillIndex
-            ? {
-                ...pill,
-                value: editingInput,
-              }
-            : pill,
-        ),
-      )
-    }
-
-    setEditingPillIndex(null)
-    setActivePillIndex(null)
-    setEditingInput('')
-    focusGlobalInput()
+  const addPill = (pill: OmniSearchPill) => {
+    const others = pills.filter((other) => other.columnId !== pill.columnId)
+    setPills([...others, pill])
+    setQuery('')
+    return others.length
   }
 
-  const commitRawSearch = () => {
-    const query = globalQueryDraft.trim()
-    if (!query) {
-      return
-    }
+  const commitSearch = () => {
+    const value = query.trim()
+    if (!value) return
+    addPill({ columnId: RAW_SEARCH_PILL_ID, label: 'Search', value })
+    showInput()
+  }
 
-    setPills((current) => {
-      const withoutRaw = current.filter((pill) => pill.columnId !== RAW_SEARCH_PILL_ID)
-      return [
-        ...withoutRaw,
-        {
-          columnId: RAW_SEARCH_PILL_ID,
-          label: 'Search',
-          value: query,
-        },
-      ]
-    })
-    setGlobalQueryDraft('')
-    setActivePillIndex(null)
-    setEditingPillIndex(null)
-    setEditingInput('')
-    focusGlobalInput()
+  const addField = (column: OmniSearchColumn<TData>) => {
+    const index = addPill({ columnId: column.id, label: column.label, value: '', values: column.kind === 'enum' ? [] : undefined })
+    showInput({ editing: { index, input: '' } })
   }
 
   const clearAll = () => {
-    setGlobalQueryDraft('')
     setPills([])
-    setActivePillIndex(null)
-    setEditingPillIndex(null)
-    setEditingInput('')
-    setIsFocused(true)
-    focusGlobalInput()
+    setQuery('')
+    showInput()
   }
 
-  const moveSuggestion = (direction: 1 | -1) => {
-    if (suggestionCount <= 0) {
-      return
-    }
-    setActiveSuggestionIndex((current) => {
-      const from = current < 0 ? 0 : current
-      return (from + direction + suggestionCount) % suggestionCount
+  const updateEditedPill = (update: (pill: OmniSearchPill) => OmniSearchPill) =>
+    setPills((current) => current.map((pill, i) => (i === editing?.index ? update(pill) : pill)))
+
+  const toggleOption = (option: string) =>
+    updateEditedPill((pill) => {
+      const values = pill.values ?? []
+      const next = values.some((value) => isSameText(value, option)) ? values.filter((value) => !isSameText(value, option)) : [...values, option]
+      return { ...pill, values: next, value: next.join(' OR ') }
     })
-  }
 
-  const onGlobalKeyDown: KeyboardEventHandler<HTMLInputElement> = (event) => {
-    if (event.key === 'ArrowLeft') {
-      const target = event.currentTarget
-      const atStart = target.selectionStart === 0 && target.selectionEnd === 0
-      if (!atStart) {
-        return
-      }
-
-      if (activePillIndex === null && pills.length > 0) {
-        event.preventDefault()
-        setActivePillIndex(pills.length - 1)
-        return
-      }
-
-      if (activePillIndex !== null) {
-        event.preventDefault()
-        setActivePillIndex((current) => (current !== null ? Math.max(0, current - 1) : null))
-        return
-      }
-    }
-
-    if (event.key === 'ArrowRight' && activePillIndex !== null) {
-      event.preventDefault()
-      setActivePillIndex((current) => {
-        if (current === null) {
-          return null
-        }
-        return current >= pills.length - 1 ? null : current + 1
+  const suggestions = useMemo((): Suggestion[] => {
+    if (editedPill) {
+      if (!isEditingEnum) return []
+      const options = (editedColumn?.enumOptions ?? []).filter((option) => includesText(option, editing!.input.trim()))
+      return options.map((option) => {
+        const isSelected = editedPill.values?.some((value) => isSameText(value, option)) ?? false
+        return { key: option, label: option, hint: isSelected ? 'selected' : 'space to toggle', isSelected, select: () => toggleOption(option) }
       })
-      return
     }
+    const text = query.trim()
+    if (!text) return []
+    const fields = columns.filter((column) => includesText(column.label, text))
+    return [
+      { key: RAW_SEARCH_PILL_ID, label: `Search for "${text}"`, hint: 'all fields', select: commitSearch },
+      ...fields.map((column) => ({ key: column.id, label: `Filter by ${column.label}`, hint: column.kind, select: () => addField(column) })),
+    ]
+  }, [columns, query, pills, editing]) // eslint-disable-line react-hooks/exhaustive-deps
 
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && suggestionCount > 0 && !editingPill) {
-      event.preventDefault()
-      moveSuggestion(event.key === 'ArrowDown' ? 1 : -1)
-      return
+  const isOpen = isFocused && !isDismissed && suggestions.length > 0
+  const activeSuggestion = isOpen ? Math.min(suggestionIndex, suggestions.length - 1) : -1
+
+  useEffect(() => {
+    if (activeSuggestion >= 0) optionRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeSuggestion])
+
+  /** Keys that both inputs share. Returns whether the key is done. */
+  const onListKey = (event: KeyboardEvent<HTMLInputElement>): boolean => {
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && suggestions.length > 0) {
+      if (isOpen) setSuggestionIndex((activeSuggestion + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length)
+      setIsDismissed(false)
+      return true
     }
-
-    if (event.key === 'Enter') {
-      if (!editingPill && mainSuggestions.length > 0 && activeSuggestionIndex >= 0) {
-        event.preventDefault()
-        const selected = mainSuggestions[activeSuggestionIndex]
-        if (selected?.kind === 'field') {
-          selectField(selected.column)
-        } else if (selected?.kind === 'raw') {
-          commitRawSearch()
-        }
-        return
-      }
-
-      if (!editingPill) {
-        event.preventDefault()
-        commitRawSearch()
-        return
-      }
-
-      if (activePillIndex !== null) {
-        event.preventDefault()
-        startEditingPill(activePillIndex)
-      }
-      return
+    if (event.key === 'Escape' && isOpen) {
+      setIsDismissed(true)
+      return true
     }
-
-    if (event.key === 'Backspace' && globalQueryDraft.length === 0) {
-      if (activePillIndex === null && pills.length > 0) {
-        event.preventDefault()
-        setActivePillIndex(pills.length - 1)
-        return
-      }
-
-      if (activePillIndex !== null) {
-        event.preventDefault()
-        removePillAt(activePillIndex)
-      }
-      return
-    }
-
-    if (activePillIndex !== null && event.key.length === 1) {
-      setActivePillIndex(null)
-    }
+    return false
   }
 
-  const onEditingPillKeyDown: KeyboardEventHandler<HTMLInputElement> = (event) => {
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && enumSuggestions.length > 0) {
-      event.preventDefault()
-      moveSuggestion(event.key === 'ArrowDown' ? 1 : -1)
-      return
+  const onQueryKey = (event: KeyboardEvent<HTMLInputElement>): boolean => {
+    if (event.key === 'ArrowLeft' && pills.length > 0 && isAtStart(event.currentTarget)) {
+      setActivePill(Math.max(0, (activePill ?? pills.length) - 1))
+      return true
     }
-
-    if (event.key === ' ' && isEditingEnum && enumSuggestions.length > 0 && activeSuggestionIndex >= 0) {
-      event.preventDefault()
-      const option = enumSuggestions[activeSuggestionIndex]
-      if (option) {
-        toggleEnumOption(option)
-      }
-      return
+    if (event.key === 'ArrowRight' && activePill !== null) {
+      setActivePill(activePill >= pills.length - 1 ? null : activePill + 1)
+      return true
     }
-
     if (event.key === 'Enter') {
-      event.preventDefault()
-      commitEditingPill()
-      return
+      if (activePill !== null) editPill(activePill)
+      else if (activeSuggestion >= 0) suggestions[activeSuggestion].select()
+      else commitSearch()
+      return true
     }
-
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      commitEditingPill()
-      return
+    if ((event.key === 'Backspace' || event.key === 'Delete') && activePill !== null) {
+      removePill(activePill)
+      return true
     }
-
-    if (event.key === 'Backspace') {
-      const target = event.currentTarget
-      const atStart = target.selectionStart === 0 && target.selectionEnd === 0
-      if (atStart && editingPillIndex !== null) {
-        event.preventDefault()
-        setActivePillIndex(editingPillIndex)
-        setEditingPillIndex(null)
-        setEditingInput('')
-        focusGlobalInput()
-      }
-      return
+    if (event.key === 'Backspace' && query === '' && pills.length > 0) {
+      setActivePill(pills.length - 1)
+      return true
     }
-
-    if (event.key === 'ArrowLeft') {
-      const target = event.currentTarget
-      const atStart = target.selectionStart === 0 && target.selectionEnd === 0
-      if (atStart && editingPillIndex !== null) {
-        event.preventDefault()
-        setActivePillIndex(editingPillIndex)
-        setEditingPillIndex(null)
-        setEditingInput('')
-        focusGlobalInput()
-      }
-    }
+    return false
   }
 
-  const showFieldSuggestions = isFocused && !editingPill && mainSuggestions.length > 0
-  const showEnumSuggestions = isFocused && !!editingPill && enumSuggestions.length > 0
-  const canClear = globalQueryDraft.trim().length > 0 || pills.length > 0
+  const onValueKey = (event: KeyboardEvent<HTMLInputElement>): boolean => {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      endEdit()
+      showInput()
+      return true
+    }
+    if (event.key === ' ' && activeSuggestion >= 0) {
+      // A space can be part of an option, for example "New York".
+      const typed = `${editing!.input} `
+      if (typed.trim() && suggestions.some((item) => includesText(item.label, typed))) return false
+      suggestions[activeSuggestion].select()
+      return true
+    }
+    if ((event.key === 'Backspace' || event.key === 'ArrowLeft') && isAtStart(event.currentTarget)) {
+      const { index } = editing!
+      const isGone = isEmpty(pills[index])
+      endEdit()
+      showInput({ active: isGone ? (index > 0 ? index - 1 : null) : index })
+      return true
+    }
+    return false
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event)) return
+    if (onListKey(event) || (editing ? onValueKey(event) : onQueryKey(event))) event.preventDefault()
+  }
+
+  const onBlur = (event: FocusEvent<HTMLElement>) => {
+    // The page lost the focus, not the input: the user comes back to it.
+    if (document.activeElement === event.target) return
+    if (event.currentTarget.contains(event.relatedTarget)) return
+    setIsFocused(false)
+    setActivePill(null)
+    endEdit()
+  }
+
+  const listId = `${id}-list`
+  const optionId = (index: number) => `${id}-option-${index}`
+  const inputProps = {
+    ref: inputRef,
+    type: 'text',
+    role: 'combobox',
+    autoComplete: 'off',
+    'aria-autocomplete': 'list',
+    'aria-expanded': isOpen,
+    'aria-controls': isOpen ? listId : undefined,
+    'aria-activedescendant': activeSuggestion >= 0 && activePill === null ? optionId(activeSuggestion) : undefined,
+    onKeyDown,
+  } as const
+
+  const valueOf = (pill: OmniSearchPill) => (pill.values?.length ? pill.values.join(' OR ') : pill.value)
+  const selected = activePill === null ? undefined : pills[activePill]
 
   return (
-    <div className="omni-wrap">
-      <div className="omni-shell" data-focused={isFocused ? 'true' : 'false'}>
+    <div className="omni-wrap" role="search" onFocus={() => setIsFocused(true)} onBlur={onBlur}>
+      <div className="omni-shell" data-focused={isFocused}>
         <div className="omni-input-row">
           <span className="omni-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="16" height="16" focusable="false" aria-hidden="true">
@@ -444,151 +270,91 @@ export function OmniSearchBar<TData>({ columns, onChange, initialState }: OmniSe
           </span>
 
           <div className="omni-pill-row">
-            {pills.map((pill, index) => {
-              const displayValue = pill.values && pill.values.length > 0 ? pill.values.join(' OR ') : pill.value
-
-              if (editingPillIndex === index) {
-                return (
-                  <span key={pill.columnId} className="omni-pill omni-pill-editing">
-                    <strong>{pill.label}</strong>
-                    <input
-                      ref={pillInputRef}
-                      className="omni-pill-input"
-                      value={editingInput}
-                      onChange={(event) => updateEditingValue(event.target.value)}
-                      onKeyDown={onEditingPillKeyDown}
-                      onFocus={() => setIsFocused(true)}
-                      placeholder={isEditingEnum ? 'Type to filter options...' : 'Type value...'}
-                    />
-                  </span>
-                )
-              }
-
-              return (
-                <span
-                  key={pill.columnId}
-                  className={`omni-pill${activePillIndex === index ? ' omni-pill-active' : ''}`}
-                  role="button"
-                  tabIndex={-1}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    setIsFocused(true)
-                    setEditingPillIndex(null)
-                    setActivePillIndex(index)
-                    focusGlobalInput()
-                  }}
-                >
-                  <strong>{pill.label}</strong>
-                  <span>{displayValue || 'Type value...'}</span>
-                  <button
-                    type="button"
-                    className="omni-pill-remove"
-                    aria-label={`Remove ${pill.label} filter`}
-                    onMouseDown={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      removePillAt(index)
-                      focusGlobalInput()
+            {pills.map((pill, index) =>
+              editing?.index === index ? (
+                <span key={pill.columnId} className="omni-pill omni-pill-editing">
+                  <strong aria-hidden="true">{pill.label}</strong>
+                  <input
+                    {...inputProps}
+                    className="omni-pill-input"
+                    aria-label={`${pill.label} filter value`}
+                    value={editing.input}
+                    onChange={(event) => {
+                      const input = event.target.value
+                      setEditing({ index, input })
+                      setSuggestionIndex(0)
+                      setIsDismissed(false)
+                      if (!isEditingEnum) updateEditedPill((current) => ({ ...current, value: input, values: undefined }))
                     }}
-                  >
+                    placeholder={isEditingEnum ? 'Type to filter options...' : 'Type value...'}
+                  />
+                </span>
+              ) : (
+                <span key={pill.columnId} className={`omni-pill${activePill === index ? ' omni-pill-active' : ''}`}>
+                  <button type="button" className="omni-pill-edit" aria-label={`Edit ${pill.label} filter: ${valueOf(pill)}`} onClick={() => editPill(index)}>
+                    <strong>{pill.label}</strong>
+                    <span className="omni-pill-value">{valueOf(pill)}</span>
+                  </button>
+                  <button type="button" className="omni-pill-remove" aria-label={`Remove ${pill.label} filter`} onClick={() => removePill(index)}>
                     x
                   </button>
                 </span>
-              )
-            })}
+              ),
+            )}
 
-            {editingPillIndex === null ? (
-                <input
-                  ref={globalInputRef}
-                  type="text"
-                  className="omni-input"
-                  value={globalQueryDraft}
-                  onChange={(event) => {
-                    setGlobalQueryDraft(event.target.value)
-                    if (activePillIndex !== null) {
-                      setActivePillIndex(null)
-                    }
+            {editing ? null : (
+              <input
+                {...inputProps}
+                className="omni-input"
+                aria-label="Search everything or type a field name"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setActivePill(null)
+                  setSuggestionIndex(0)
+                  setIsDismissed(false)
                 }}
-                onFocus={() => setIsFocused(true)}
-                onBlur={() => {
-                  setTimeout(() => setIsFocused(false), 120)
-                }}
-                onKeyDown={onGlobalKeyDown}
                 placeholder="Search everything or type a field name"
               />
-            ) : null}
+            )}
           </div>
-          <button
-            type="button"
-            className="omni-clear"
-            onMouseDown={(event) => {
-              event.preventDefault()
-              clearAll()
-            }}
-            aria-label="Clear search filters"
-            disabled={!canClear}
-          >
+          <button type="button" className="omni-clear" onClick={clearAll} aria-label="Clear search filters" disabled={query.trim() === '' && pills.length === 0}>
             x
           </button>
         </div>
 
-        {showFieldSuggestions ? (
-          <div className="omni-suggestions" role="listbox" aria-label="Field suggestions">
-            {mainSuggestions.map((item, index) =>
-              item.kind === 'raw' ? (
-                <button
-                  key={`raw-${item.query}`}
-                  type="button"
-                  className="omni-suggestion"
-                  data-active={activeSuggestionIndex === index ? 'true' : 'false'}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    commitRawSearch()
-                  }}
-                >
-                  <span>Search for &quot;{item.query}&quot;</span>
-                  <small>all fields</small>
-                </button>
-              ) : (
-                <button
-                  key={item.column.id}
-                  type="button"
-                  className="omni-suggestion"
-                  data-active={activeSuggestionIndex === index ? 'true' : 'false'}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    selectField(item.column)
-                  }}
-                >
-                  <span>Filter by {item.column.label}</span>
-                  <small>{item.column.kind}</small>
-                </button>
-              ),
-            )}
-          </div>
-        ) : null}
+        <span className="visually-hidden" role="status">
+          {selected ? `${selected.label} filter: ${valueOf(selected)}. Enter to edit, Backspace to remove.` : ''}
+        </span>
 
-        {showEnumSuggestions ? (
-          <div className="omni-suggestions" role="listbox" aria-label="Value suggestions">
-            {enumSuggestions.map((option, index) => {
-              const selected = selectedEnumValues.some((value) => value.toLowerCase() === option.toLowerCase())
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  className="omni-suggestion"
-                  data-active={activeSuggestionIndex === index ? 'true' : 'false'}
-                  data-selected={selected ? 'true' : 'false'}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    toggleEnumOption(option)
-                  }}
-                >
-                  <span>{option}</span>
-                  <small>{selected ? 'selected' : 'space to toggle'}</small>
-                </button>
-              )
-            })}
+        {isOpen ? (
+          <div
+            id={listId}
+            className="omni-suggestions"
+            role="listbox"
+            aria-label={editing ? 'Value suggestions' : 'Field suggestions'}
+            aria-multiselectable={editing ? true : undefined}
+            // The focus stays in the input.
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            {suggestions.map((item, index) => (
+              <button
+                key={item.key}
+                id={optionId(index)}
+                ref={index === activeSuggestion ? optionRef : undefined}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={editing ? item.isSelected : index === activeSuggestion}
+                className="omni-suggestion"
+                data-active={index === activeSuggestion}
+                data-selected={item.isSelected}
+                onClick={item.select}
+              >
+                <span>{item.label}</span>
+                <small>{item.hint}</small>
+              </button>
+            ))}
           </div>
         ) : null}
       </div>

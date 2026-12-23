@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { auditNativeFind } from './audit'
 import { Component, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { BandPortals, IndexedText, NativeFindGrid, bandsOfRows, useFindIndex, useNativeFind } from './react'
 import type { NativeFind } from './core'
@@ -50,7 +51,7 @@ describe('NativeFindGrid', () => {
     expect(el.querySelector('[data-row="3"]')?.textContent).toBe('id3x')
     // each row text is in exactly one place
     for (const q of ['id3', 'id499', 'id', 'x']) {
-      const a = find!.audit(q)
+      const a = auditNativeFind(find!, q)
       expect(a.missing, q).toEqual([])
       expect(a.duplicates, q).toEqual([])
       expect(a.corrupt, q).toEqual([])
@@ -77,7 +78,7 @@ describe('NativeFindGrid', () => {
 
     await settle()
     expect(chunk(4).getAttribute('hidden')).toBe('until-found')
-    const a = find!.audit('id25')
+    const a = auditNativeFind(find!, 'id25')
     expect(a.duplicates).toEqual([])
     expect(a.missing).toEqual([])
     expect(a.total).toBe(a.expectedOccurrences)
@@ -112,7 +113,7 @@ describe('NativeFindGrid', () => {
     }
     expect(backdrop.textContent).toBe('')
 
-    const audit = find!.audit('id9999')
+    const audit = auditNativeFind(find!, 'id9999')
     expect(audit).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
 
     act(() => root!.render(<NativeFindGrid rowCount={10_000} columns={4} getRow={row} skeletonBackdrop={false} onFind={(f) => (find = f)} />))
@@ -611,7 +612,7 @@ describe('NativeFindGrid', () => {
       expect(el.querySelector('[data-host="b"] [data-sp-chunk="2"]')).not.toBeNull()
       expect(find).not.toBeNull()
       expect(find).not.toBe(firstCore)
-      expect(find!.audit('id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
 
       act(() => root!.unmount())
       el.remove()
@@ -654,7 +655,7 @@ describe('NativeFindGrid', () => {
       expect(el.querySelector('[data-host="cb1"] [data-sp-chunk="2"]')).not.toBeNull()
       act(() => root!.render(<CallbackRefHost hostKey="cb2" />))
       expect(el.querySelector('[data-host="cb2"] [data-sp-chunk="2"]')).not.toBeNull()
-      expect(find!.audit('id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'id25')).toMatchObject({ total: 1, missing: [], duplicates: [], corrupt: [] })
     })
 
     it('reattaches omitted-column hidden runs when a React key change replaces a partial row under unchanged bands', () => {
@@ -695,14 +696,14 @@ describe('NativeFindGrid', () => {
       render(<PartialRowTable rowKey="r1" />)
       const rowBefore = el.querySelector<HTMLElement>('[data-row="0"]')!
       expect(rowBefore.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
-      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
 
       // Changing only the row key replaces the DOM element while bands and realCells stay identical.
       act(() => root!.render(<PartialRowTable rowKey="r2" />))
       const rowAfter = el.querySelector<HTMLElement>('[data-row="0"]')!
       expect(rowAfter).not.toBe(rowBefore)
       expect(rowAfter.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
-      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
     })
 
     it('reattaches omitted-column hidden runs when a child component changes a partial row key via its own state', async () => {
@@ -750,7 +751,7 @@ describe('NativeFindGrid', () => {
       render(<ParentWithHook />)
       const rowBefore = el.querySelector<HTMLElement>('[data-row="0"]')!
       expect(rowBefore.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
-      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
 
       // Child replaces its own [data-row] key without re-rendering ParentWithHook.
       act(() => {
@@ -761,7 +762,7 @@ describe('NativeFindGrid', () => {
       const rowAfter = el.querySelector<HTMLElement>('[data-row="0"]')!
       expect(rowAfter).not.toBe(rowBefore)
       expect(rowAfter.querySelectorAll('[data-sp-row="0"]')).toHaveLength(1)
-      expect(find!.audit('omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'omitted-col1')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
     })
   })
 

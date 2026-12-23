@@ -1,6 +1,7 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { auditNativeFind } from '../scrollport/audit'
 import type { ColumnDef, Row, SortingState } from '@tanstack/react-table'
 import { IndexedText } from '../scrollport/react'
 import type { NativeFind } from '../scrollport/core'
@@ -287,14 +288,14 @@ describe('VirtualGridTable with native find', () => {
     let cardFind: NativeFind | null = null
     render(table(people(20), { displayMode: 'card', nativeFind: true, onFind: (f) => (cardFind = f) }))
     expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(3) // 20 rows at 8 cards per chunk
-    expect(cardFind!.audit('name19')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
+    expect(auditNativeFind(cardFind!, 'name19')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
   })
 
   it('handles zero rows without error', () => {
     const find = withFind([])
     expect(find().chunkCount).toBe(0)
     expect(realRows()).toEqual([])
-    expect(find().audit('name0')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find(), 'name0')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
   })
 
   describe('exact audit: each row text lies in exactly one place', () => {
@@ -304,7 +305,7 @@ describe('VirtualGridTable with native find', () => {
       const find = withFind(people(250))
       const check = (when: string) => {
         for (const q of queries) {
-          const a = find().audit(q)
+          const a = auditNativeFind(find(), q)
           expect(a.missing, `${when} ${q}`).toEqual([])
           expect(a.duplicates, `${when} ${q}`).toEqual([])
           expect(a.corrupt, `${when} ${q}`).toEqual([])
@@ -377,7 +378,7 @@ describe('VirtualGridTable with native find', () => {
 
       // Audit is exact across visible and off-screen columns.
       for (const q of ['r0c0', 'r0c14', 'r49c14', 'tok']) {
-        const a = find!.audit(q)
+        const a = auditNativeFind(find!, q)
         expect([a.missing, a.duplicates, a.extra, a.corrupt], q).toEqual([[], [], [], []])
         expect(a.total, q).toBe(a.expectedOccurrences)
       }
@@ -391,7 +392,7 @@ describe('VirtualGridTable with native find', () => {
       expect(el.querySelectorAll('[data-row="0"] .td')).toHaveLength(colCount)
       await settle()
       expect(el.querySelector('[data-row="0"] [data-sp-row="0"]')).toBeNull()
-      expect(find!.audit('r0c14')).toMatchObject({ total: 1, realMatches: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'r0c14')).toMatchObject({ total: 1, realMatches: 1, missing: [], duplicates: [], corrupt: [] })
     })
 
     it('emits a gap track and gap element when a column between sticky columns scrolls out', async () => {
@@ -507,8 +508,9 @@ describe('VirtualGridTable with native find', () => {
     })
 
     it('does the same at 100000 rows with 1563 chunks', async () => {
-      withFind(people(100_000))
+      const find = withFind(people(100_000))
       expect(realRows().length).toBeLessThanOrEqual(64)
+      await vi.waitFor(() => expect(find()).not.toBeNull(), { timeout: 20_000 }) // built in slices
       await hitAndSettle(1400)
       expect(realRows().length).toBeLessThanOrEqual(128)
       expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(1563)
@@ -563,7 +565,7 @@ describe('VirtualGridTable with native find', () => {
 
       // Exact audit for visible group, far group, and far user card.
       for (const q of ['Engineering 180 users', 'Sales 85 users', 'member360@sales.example.com', 'Northwind Labs']) {
-        const a = find!.audit(q)
+        const a = auditNativeFind(find!, q)
         expect([a.missing, a.duplicates, a.extra, a.corrupt, a.other], q).toEqual([[], [], [], [], []])
         expect(a.total, q).toBe(a.expectedOccurrences)
       }
@@ -573,7 +575,7 @@ describe('VirtualGridTable with native find', () => {
       await hitAndSettle(lastBand)
       expect(el.querySelector('[data-row="362"]')?.textContent).toContain('member360@sales.example.com')
       expect(el.querySelectorAll('.card-virtual-item').length).toBeLessThanOrEqual(24)
-      const afterAudit = find!.audit('member360@sales.example.com')
+      const afterAudit = auditNativeFind(find!, 'member360@sales.example.com')
       expect(afterAudit).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], extra: [], corrupt: [] })
     })
 
@@ -635,9 +637,9 @@ describe('VirtualGridTable with native find', () => {
       expect(firstCard.querySelectorAll<HTMLElement>('.card-field-label')[1].getAttribute('data-label')).toBe('Actions')
 
       // Native Find audit finds row values once and never duplicates column header labels.
-      expect(find!.audit('name0')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], other: [] })
-      expect(find!.audit('Name')).toMatchObject({ expected: 4, total: 4, duplicates: [], other: [], extra: [] })
-      expect(find!.audit('Actions')).toMatchObject({ expected: 0, total: 0, other: [], extra: [] })
+      expect(auditNativeFind(find!, 'name0')).toMatchObject({ expected: 1, total: 1, realMatches: 1, missing: [], duplicates: [], other: [] })
+      expect(auditNativeFind(find!, 'Name')).toMatchObject({ expected: 4, total: 4, duplicates: [], other: [], extra: [] })
+      expect(auditNativeFind(find!, 'Actions')).toMatchObject({ expected: 0, total: 0, other: [], extra: [] })
     })
 
     it('extracts plain text for card aria-label and data-label from function headers without leaking function source', () => {
@@ -741,7 +743,7 @@ describe('VirtualGridTable with native find', () => {
       expect(probe.style.display).toBe('none')
       expect(probe.getAttribute('aria-hidden')).toBe('true')
       expect(probe.hasAttribute('inert')).toBe(true)
-      expect(find!.audit('Full name')).toMatchObject({ expected: 0, total: 0, other: [] })
+      expect(auditNativeFind(find!, 'Full name')).toMatchObject({ expected: 0, total: 0, other: [] })
 
       // Swap from stateful function header to plain string header on the same mounted grid.
       expect(() => {
@@ -781,7 +783,7 @@ describe('VirtualGridTable with native find', () => {
 
       expect(firstCard().querySelector<HTMLElement>('.card-field')!.getAttribute('aria-label')).toBe('Updated full name')
       expect(firstCard().querySelector<HTMLElement>('.card-field-label')!.getAttribute('data-label')).toBe('Updated full name')
-      expect(find!.audit('Updated full name')).toMatchObject({ expected: 0, total: 0, other: [] })
+      expect(auditNativeFind(find!, 'Updated full name')).toMatchObject({ expected: 0, total: 0, other: [] })
     })
 
     it('mounts a function header only once in table mode without a hidden probe duplicate ID', () => {
@@ -869,7 +871,7 @@ describe('VirtualGridTable with native find', () => {
 
         // Scroll offset 0: no overlay, source row is visible and searchable once.
         expect(el.querySelector('.department-sticky-overlay')).toBeNull()
-        expect(find!.audit(phrase)).toMatchObject({
+        expect(auditNativeFind(find!, phrase)).toMatchObject({
           expected: 1,
           expectedOccurrences: 1,
           findable: 1,
@@ -901,7 +903,7 @@ describe('VirtualGridTable with native find', () => {
         expect(toggleAt1).not.toBeNull()
         expect(toggleAt1.closest('[inert]')).toBeNull()
 
-        expect(find!.audit(phrase)).toMatchObject({
+        expect(auditNativeFind(find!, phrase)).toMatchObject({
           expected: 1,
           expectedOccurrences: 1,
           findable: 1,
@@ -913,7 +915,7 @@ describe('VirtualGridTable with native find', () => {
           other: [],
           corrupt: [],
         })
-        expect(find!.audit('Department Summary')).toMatchObject({
+        expect(auditNativeFind(find!, 'Department Summary')).toMatchObject({
           expected: 2,
           expectedOccurrences: 2,
           total: 2,
@@ -933,7 +935,7 @@ describe('VirtualGridTable with native find', () => {
         const overlayPast = el.querySelector<HTMLElement>('.department-sticky-overlay')!
         expect(overlayPast).not.toBeNull()
         expect(overlayPast.textContent).toContain('Engineering')
-        expect(find!.audit(phrase)).toMatchObject({
+        expect(auditNativeFind(find!, phrase)).toMatchObject({
           expected: 1,
           expectedOccurrences: 1,
           findable: 1,
@@ -956,7 +958,7 @@ describe('VirtualGridTable with native find', () => {
 
         // Engineering's 140 user rows are now collapsed (only 2 departments + 40 Sales users = 42 rows).
         expect(find!.rowCount).toBe(42)
-        expect(find!.audit(phrase)).toMatchObject({
+        expect(auditNativeFind(find!, phrase)).toMatchObject({
           expected: 1,
           total: 1,
           missing: [],
@@ -1042,7 +1044,7 @@ describe('VirtualGridTable with native find', () => {
       expect(mirrorSpan!.hasAttribute('inert')).toBe(true)
       expect(mirrorSpan!.style.pointerEvents).toBe('none')
 
-      expect(find!.audit('Direct control phrase Engineering')).toMatchObject({
+      expect(auditNativeFind(find!, 'Direct control phrase Engineering')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         findable: 1,
@@ -1061,7 +1063,7 @@ describe('VirtualGridTable with native find', () => {
       })
       await settle()
       expect(find!.rowCount).toBe(22)
-      expect(find!.audit('Direct control phrase Engineering')).toMatchObject({
+      expect(auditNativeFind(find!, 'Direct control phrase Engineering')).toMatchObject({
         expected: 1,
         total: 1,
         missing: [],
@@ -1139,7 +1141,7 @@ describe('VirtualGridTable with native find', () => {
       expect(overlay).not.toBeNull()
       const btn = overlay.querySelector<HTMLButtonElement>('.stateful-sticky-btn')!
       expect(btn.getAttribute('aria-label')).toBe('Engineering')
-      expect(find!.audit('Engineering')).toMatchObject({
+      expect(auditNativeFind(find!, 'Engineering')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         total: 1,
@@ -1160,7 +1162,7 @@ describe('VirtualGridTable with native find', () => {
       expect(mirror).not.toBeNull()
       expect(mirror.hasAttribute('inert')).toBe(true)
       expect(mirror.textContent).toBe('Engineering (open)')
-      expect(find!.audit('Engineering')).toMatchObject({
+      expect(auditNativeFind(find!, 'Engineering')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         total: 1,
@@ -1169,7 +1171,7 @@ describe('VirtualGridTable with native find', () => {
         duplicates: [],
         other: [],
       })
-      expect(find!.audit('Engineering (open)')).toMatchObject({
+      expect(auditNativeFind(find!, 'Engineering (open)')).toMatchObject({
         expected: 0,
         total: 0,
         other: [],
@@ -1264,7 +1266,7 @@ describe('VirtualGridTable with native find', () => {
       expect(mirror).not.toBeNull()
       expect(mirror.hasAttribute('inert')).toBe(true)
       expect(mirror.textContent).toBe('Engineering (open)')
-      expect(find!.audit('Engineering')).toMatchObject({
+      expect(auditNativeFind(find!, 'Engineering')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         total: 1,
@@ -1509,7 +1511,7 @@ describe('VirtualGridTable with native find', () => {
       )
 
       expect(lines(2)[1]).toEqual(['record-129 index 129'])
-      expect(find!.audit('record-129 index 129')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'record-129 index 129')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
 
       // Drop the first record while keeping the exact same object references for records 1..219.
       const filtered = stableRecords.slice(1)
@@ -1529,8 +1531,8 @@ describe('VirtualGridTable with native find', () => {
       })
 
       expect(lines(2)[0]).toEqual(['record-129 index 128'])
-      expect(find!.audit('record-129 index 128')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
-      expect(find!.audit('record-129 index 129')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'record-129 index 128')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], corrupt: [] })
+      expect(auditNativeFind(find!, 'record-129 index 129')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], corrupt: [] })
     })
 
     it('does not build the index again for a hit, hover, resize hover, scroll, or parent render with inline onFind', async () => {
@@ -1589,7 +1591,7 @@ describe('VirtualGridTable with native find', () => {
     expect(find!.chunkCount).toBe(1)
     expect(realRows()).toEqual([0, 1, 2, 3, 4])
     expect(el.querySelector('[data-row="192"]')).toBeNull()
-    expect(find!.audit('pts')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], corrupt: [] })
+    expect(auditNativeFind(find!, 'pts')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], corrupt: [] })
   })
 
   it('builds the index again for a filter or new data', () => {
@@ -1610,7 +1612,7 @@ describe('VirtualGridTable with native find', () => {
     render(table(people(250), { sorting: [{ id: 'score', desc: true }], onSortingChange: () => {}, onFind: (f) => (find = f) }))
     await hitAndSettle(3)
     for (const q of ['name2', 'pts', '49 pts', 'Oslo']) {
-      const a = find!.audit(q)
+      const a = auditNativeFind(find!, q)
       expect([a.missing, a.duplicates, a.corrupt], q).toEqual([[], [], []])
       expect(a.total, q).toBe(a.expectedOccurrences)
     }
@@ -1649,16 +1651,16 @@ describe('VirtualGridTable with native find', () => {
         onFind={(f) => (find = f)}
       />,
     )
-    expect(find!.audit('group closed')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [] })
-    expect(find!.audit('group open')).toMatchObject({ expected: 0, total: 0 })
+    expect(auditNativeFind(find!, 'group closed')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [] })
+    expect(auditNativeFind(find!, 'group open')).toMatchObject({ expected: 0, total: 0 })
 
     // Toggle expanded state on row 0: findCellCache must not serve stale "closed" text.
     act(() => {
       el.querySelector<HTMLButtonElement>('[data-row="0"] .toggle')!.click()
     })
     expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(3) // 151 rows at 64 rows per chunk
-    expect(find!.audit('group open')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [] })
-    expect(find!.audit('group closed')).toMatchObject({ expected: 0, total: 0 })
+    expect(auditNativeFind(find!, 'group open')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [] })
+    expect(auditNativeFind(find!, 'group closed')).toMatchObject({ expected: 0, total: 0 })
   })
 
   it('has no column in the index and creates no per-row chunks when all columns are real', () => {
@@ -1845,9 +1847,9 @@ describe('VirtualGridTable with native find', () => {
       const unloadedRow7 = el.querySelector<HTMLElement>('[data-skeleton-index="7"]')!
       expect(unloadedRow7.hasAttribute('data-row')).toBe(false)
       expect(unloadedRow7.getAttribute('data-skeleton-row')).toBe('true')
-      expect(find!.audit('name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
-      expect(find!.audit('name7')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
-      expect(find!.audit('name1')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(find!, 'name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(find!, 'name7')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(find!, 'name1')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
 
       // Verify card mode supports isRowLoaded in the same way.
       act(() => root!.unmount())
@@ -1873,9 +1875,9 @@ describe('VirtualGridTable with native find', () => {
       expect(unloadedCard.hasAttribute('data-row')).toBe(false)
       expect(unloadedCard.getAttribute('data-skeleton-card')).toBe('true')
       assertSkeletonSubtreeInertAndTextFree(unloadedCard)
-      expect(cardFind!.audit('name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
-      expect(cardFind!.audit('name7')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
-      expect(cardFind!.audit('name1')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(cardFind!, 'name0')).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(cardFind!, 'name7')).toMatchObject({ expected: 0, total: 0, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
+      expect(auditNativeFind(cardFind!, 'name1')).toMatchObject({ expected: 5, total: 5, missing: [], duplicates: [], extra: [], corrupt: [], other: [] })
     })
 
     it('renders a viewport-bounded inert fast-scroll skeleton backdrop in table and card modes without affecting audit counts', () => {
@@ -1890,7 +1892,7 @@ describe('VirtualGridTable with native find', () => {
       expect(backdropRows.length).toBeLessThanOrEqual(120)
 
       for (const q of ['name0', 'name4999', 'Oslo', 'pts']) {
-        const audit = find().audit(q)
+        const audit = auditNativeFind(find(), q)
         expect([audit.missing, audit.duplicates, audit.extra, audit.other, audit.corrupt], q).toEqual([[], [], [], [], []])
         expect(audit.total, q).toBe(audit.expectedOccurrences)
       }
@@ -1918,7 +1920,7 @@ describe('VirtualGridTable with native find', () => {
       expect(backdropCards.length).toBeGreaterThanOrEqual(6)
       expect(backdropCards.length).toBeLessThanOrEqual(120)
 
-      const cardAudit = cardFind!.audit('name399')
+      const cardAudit = auditNativeFind(cardFind!, 'name399')
       expect(cardAudit).toMatchObject({ expected: 1, total: 1, missing: [], duplicates: [], extra: [], other: [], corrupt: [] })
     })
 
@@ -1993,7 +1995,7 @@ describe('VirtualGridTable with native find', () => {
       expect(clicked).toEqual(['UniqueCardAlpha'])
 
       expect(find).not.toBeNull()
-      expect(find!.audit('UniqueCardAlpha')).toMatchObject({
+      expect(auditNativeFind(find!, 'UniqueCardAlpha')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         findable: 1,
@@ -2005,7 +2007,7 @@ describe('VirtualGridTable with native find', () => {
         other: [],
         corrupt: [],
       })
-      expect(find!.audit('UniqueCardBravo')).toMatchObject({
+      expect(auditNativeFind(find!, 'UniqueCardBravo')).toMatchObject({
         expected: 1,
         expectedOccurrences: 1,
         findable: 1,
@@ -2094,7 +2096,7 @@ describe('VirtualGridTable with native find', () => {
           expect(skeletonEl.hasAttribute('inert')).toBe(true)
           expect(el.querySelector('[data-row="1"]')).toBeNull()
           if (useNativeFind) {
-            expect(find!.audit('RowOneArrived')).toMatchObject({ expected: 0, total: 0, missing: [], extra: [], corrupt: [] })
+            expect(auditNativeFind(find!, 'RowOneArrived')).toMatchObject({ expected: 0, total: 0, missing: [], extra: [], corrupt: [] })
           }
 
           // Flip row 1 from unloaded to loaded with a new callback reference while row 1 stays mounted.
@@ -2129,7 +2131,7 @@ describe('VirtualGridTable with native find', () => {
           expect(clicked).toEqual(['RowOneArrived'])
 
           if (useNativeFind) {
-            expect(find!.audit('RowOneArrived')).toMatchObject({
+            expect(auditNativeFind(find!, 'RowOneArrived')).toMatchObject({
               expected: 1,
               expectedOccurrences: 1,
               findable: 1,
@@ -2252,7 +2254,7 @@ describe('VirtualGridTable with native find', () => {
       assertSkeletonSubtreeInertAndTextFree(unloadedSkeleton)
 
       // Loaded row omitted column is findable once; unloaded row omitted column produces zero matches.
-      expect(find!.audit('w0col11end')).toMatchObject({
+      expect(auditNativeFind(find!, 'w0col11end')).toMatchObject({
         expected: 1,
         total: 1,
         missing: [],
@@ -2261,7 +2263,7 @@ describe('VirtualGridTable with native find', () => {
         other: [],
         corrupt: [],
       })
-      expect(find!.audit('w1col11end')).toMatchObject({
+      expect(auditNativeFind(find!, 'w1col11end')).toMatchObject({
         expected: 0,
         total: 0,
         missing: [],
@@ -2436,7 +2438,7 @@ describe('VirtualGridTable with native find', () => {
       expect(row2Run.contains(matchNodes[1])).toBe(true)
       expect(matchNodes[0].compareDocumentPosition(matchNodes[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-      expect(find!.audit('SHARED_TERM')).toMatchObject({
+      expect(auditNativeFind(find!, 'SHARED_TERM')).toMatchObject({
         expected: 2,
         total: 2,
         missing: [],
@@ -2512,7 +2514,7 @@ describe('VirtualGridTable with native find', () => {
       const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
         readFileSync: (path: string, encoding: 'utf8') => string
       }
-      const stylesCss = fsMod.readFileSync('src/styles.css', 'utf8')
+      const stylesCss = fsMod.readFileSync('src/components/virtual-grid.css', 'utf8')
       const stickyColMatch = /\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
       const skeletonTdMatch = /\.skeleton-td\s*\{([^}]*)\}/.exec(stylesCss)
       const stickySkeletonMatch = /\.skeleton-td\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
@@ -2521,7 +2523,7 @@ describe('VirtualGridTable with native find', () => {
       expect(stickySkeletonMatch).not.toBeNull()
       expect(stickySkeletonMatch!.index).toBeGreaterThan(skeletonTdMatch!.index)
       expect(stickySkeletonMatch![1]).toMatch(/position:\s*sticky\b/)
-      expect(stickySkeletonMatch![1]).toMatch(/left:\s*var\(--sticky-left/)
+      expect(stickySkeletonMatch![1]).toMatch(/inset-inline-start:\s*var\(--sticky-left/)
 
       const styleEl = document.createElement('style')
       styleEl.textContent = `${stickyColMatch![0]}\n${skeletonTdMatch![0]}\n${stickySkeletonMatch![0]}`

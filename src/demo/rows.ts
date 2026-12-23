@@ -2,7 +2,7 @@
 export const ROW_COUNT = 100_000
 export const COLUMNS = 6
 
-const WORDS = {
+export const WORDS = {
   first: 'anna ben carl dora eli fay gus hana ivan jade kai lena milo nora omar pia quinn rosa sam tara uma vic wren xena yuri zoe'.split(' '),
   last: 'smith jones brown young green black white stone field brook wood hill lake ford reed marsh cole hart lane shaw west'.split(' '),
   city: 'athens berlin cairo dublin essen faro genoa hanoi izmir jaipur kyoto lagos malmo nairobi oslo porto quito riga sofia turin'.split(' '),
@@ -19,10 +19,10 @@ export function demoRow(i: number): string[] {
   }
   return [
     `qx7r${String(i).padStart(7, '0')}`,
-    WORDS.first[r(26)],
-    WORDS.last[r(20)],
-    WORDS.city[r(19)],
-    WORDS.dept[r(10)],
-    WORDS.tag[r(10)],
+    WORDS.first[r(WORDS.first.length)],
+    WORDS.last[r(WORDS.last.length)],
+    WORDS.city[r(WORDS.city.length)],
+    WORDS.dept[r(WORDS.dept.length)],
+    WORDS.tag[r(WORDS.tag.length)],
   ]
 }

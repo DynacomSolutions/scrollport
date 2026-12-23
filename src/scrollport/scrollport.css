@@ -104,7 +104,7 @@
   flex: none;
   box-sizing: border-box;
   height: 100%;
-  padding-right: 14px;
+  padding-inline-end: 14px;
   overflow: hidden;
 }
 
@@ -120,6 +120,10 @@
     var(--sp-skeleton-base) 100%
   );
   background-size: 200% 100%;
+}
+
+/* Rows cover the skeletons, except during a fast scroll. A hidden animation costs a repaint for each frame. */
+[data-sp-fast-scroll] .sp-skeleton-bar {
   animation: sp-skeleton-shimmer 1.6s ease-in-out infinite;
 }
 
