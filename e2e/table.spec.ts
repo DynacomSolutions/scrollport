@@ -95,6 +95,11 @@ for (const dir of ['ltr', 'rtl'] as const) {
   test(`${dir}: each cell has the place and the width of its header`, async ({ page }) => {
     await open(page, 'table', '&rows=300')
     await page.evaluate((value) => (document.documentElement.dir = value), dir)
+    const nameIsInCell = await page.locator('[data-row="1"] .user-primary > span').evaluate((name) => {
+      const [text, cell] = [name, name.closest('[role="cell"]')!].map((el) => el.getBoundingClientRect())
+      return text.width > 0 && text.left >= cell.left && text.right <= cell.right
+    })
+    expect(nameIsInCell).toBe(true)
     for (const left of [0, 900, 1500, 3000]) {
       await scroller(page).evaluate((el, x) => el.scrollTo(x, 0), dir === 'rtl' ? -left : left)
       await expect
