@@ -395,7 +395,6 @@
 }
 
 .cell-numeric {
-  min-width: max-content;
   justify-content: flex-end;
   font-variant-numeric: tabular-nums;
 }
@@ -464,6 +463,13 @@
 .td.cell-numeric .sticky-surface,
 .skeleton-td.cell-numeric .sticky-surface {
   justify-content: flex-end;
+}
+
+/* A number in a narrow column ends with an ellipsis. Without this, the clip hides its first digits. */
+.td.cell-numeric .sticky-surface > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .is-vertically-sticky.top-sticky-shadow::after {

@@ -91,6 +91,30 @@ test('the header stays over its columns, and the sticky columns stay at the edge
   expect(await lefts('.department-sticky-overlay [role="cell"]')).toEqual(head)
 })
 
+for (const dir of ['ltr', 'rtl'] as const) {
+  test(`${dir}: each cell has the place and the width of its header`, async ({ page }) => {
+    await open(page, 'table', '&rows=300')
+    await page.evaluate((value) => (document.documentElement.dir = value), dir)
+    for (const left of [0, 900, 1500, 3000]) {
+      await scroller(page).evaluate((el, x) => el.scrollTo(x, 0), dir === 'rtl' ? -left : left)
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const heads = new Map([...document.querySelectorAll('.header-row [role="columnheader"]')].map((el) => [el.getAttribute('aria-colindex'), el.getBoundingClientRect()]))
+            const cells = [...document.querySelectorAll('[data-row] [role="cell"]')]
+            const wrong = cells.filter((cell) => {
+              const head = heads.get(cell.getAttribute('aria-colindex'))
+              const box = cell.getBoundingClientRect()
+              return !head || Math.abs(box.left - head.left) > 1 || Math.abs(box.width - head.width) > 1
+            })
+            return cells.length > 0 ? wrong.length : -1
+          }),
+        )
+        .toBe(0)
+    }
+  })
+}
+
 test('skeletons do not animate behind the rows', async ({ page }) => {
   await open(page, 'table', '&rows=300')
   await page.waitForTimeout(500)
