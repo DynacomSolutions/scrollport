@@ -9,6 +9,14 @@ type FindTestGlobal = {
   check: (query: string) => NativeFindAudit
 }
 
+/** The audit loads on its own, after the index is ready. */
+const loadFindTest = () =>
+  vi.waitFor(() => {
+    const { findTest } = window as unknown as { findTest?: FindTestGlobal }
+    expect(findTest).toBeDefined()
+    return findTest!
+  })
+
 describe('App cell parity and highlightText', () => {
   let root: Root | undefined
   let el: HTMLDivElement
@@ -71,10 +79,9 @@ describe('App cell parity and highlightText', () => {
     expect(el.textContent).toBe('Plain text')
   })
 
-  it('matches meta.findText for group-toggle and user-cell rows with zero missing or extra rows', () => {
+  it('matches meta.findText for group-toggle and user-cell rows with zero missing or extra rows', async () => {
     render(<App rowCount={100} />)
-    const findTest = (window as unknown as { findTest?: FindTestGlobal }).findTest
-    expect(findTest).toBeDefined()
+    const findTest = await loadFindTest()
 
     // Group row chevron must have no text node and be inert.
     const chevron = el.querySelector<HTMLElement>('.group-toggle .chevron')!
@@ -170,8 +177,7 @@ describe('App cell parity and highlightText', () => {
     expect(el.querySelector('.table-wrap')?.hasAttribute('aria-busy')).toBe(false)
     expect(el.querySelector('.users-count')?.textContent).toBe('100')
     expect(el.querySelectorAll('[data-row]').length).toBeGreaterThan(0)
-    const findTest = (window as unknown as { findTest?: FindTestGlobal }).findTest
-    expect(findTest).toBeDefined()
+    const findTest = await loadFindTest()
     const audit = findTest!.check('Engineering')
     expect([audit.missing, audit.duplicates, audit.extra, audit.other, audit.corrupt]).toEqual([[], [], [], [], []])
   })

@@ -508,8 +508,9 @@ describe('VirtualGridTable with native find', () => {
     })
 
     it('does the same at 100000 rows with 1563 chunks', async () => {
-      withFind(people(100_000))
+      const find = withFind(people(100_000))
       expect(realRows().length).toBeLessThanOrEqual(64)
+      await vi.waitFor(() => expect(find()).not.toBeNull(), { timeout: 20_000 }) // built in slices
       await hitAndSettle(1400)
       expect(realRows().length).toBeLessThanOrEqual(128)
       expect(el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')).toHaveLength(1563)
@@ -2513,7 +2514,7 @@ describe('VirtualGridTable with native find', () => {
       const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
         readFileSync: (path: string, encoding: 'utf8') => string
       }
-      const stylesCss = fsMod.readFileSync('src/styles.css', 'utf8')
+      const stylesCss = fsMod.readFileSync('src/components/virtual-grid.css', 'utf8')
       const stickyColMatch = /\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
       const skeletonTdMatch = /\.skeleton-td\s*\{([^}]*)\}/.exec(stylesCss)
       const stickySkeletonMatch = /\.skeleton-td\.sticky-col\s*\{([^}]*)\}/.exec(stylesCss)
@@ -2522,7 +2523,7 @@ describe('VirtualGridTable with native find', () => {
       expect(stickySkeletonMatch).not.toBeNull()
       expect(stickySkeletonMatch!.index).toBeGreaterThan(skeletonTdMatch!.index)
       expect(stickySkeletonMatch![1]).toMatch(/position:\s*sticky\b/)
-      expect(stickySkeletonMatch![1]).toMatch(/left:\s*var\(--sticky-left/)
+      expect(stickySkeletonMatch![1]).toMatch(/inset-inline-start:\s*var\(--sticky-left/)
 
       const styleEl = document.createElement('style')
       styleEl.textContent = `${stickyColMatch![0]}\n${skeletonTdMatch![0]}\n${stickySkeletonMatch![0]}`

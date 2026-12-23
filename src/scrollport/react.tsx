@@ -549,7 +549,7 @@ export function NativeFindGrid(props: NativeFindGridProps) {
                     <span
                       key={c}
                       className="sp-skeleton-cell"
-                      style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}
+                      style={{ width: columnWidth, paddingInlineStart: c === 0 ? indent : 0 }}
                       aria-hidden="true"
                       {...INERT_ATTR}
                     >
@@ -586,7 +586,7 @@ export function NativeFindGrid(props: NativeFindGridProps) {
                   style={{ height: rowHeight, lineHeight: `${rowHeight - 1}px` }}
                 >
                   {getRow(i).map((cell, c) => (
-                    <span key={c} role="cell" aria-colindex={c + 1} className="sp-cell" style={{ width: columnWidth, paddingLeft: c === 0 ? indent : 0 }}>
+                    <span key={c} role="cell" aria-colindex={c + 1} className="sp-cell" style={{ width: columnWidth, paddingInlineStart: c === 0 ? indent : 0 }}>
                       {cell}
                     </span>
                   ))}

@@ -742,7 +742,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Department',
         size: 260,
         minSize: 220,
-        meta: { fixed: true, minPx: 220, sticky: true },
+        meta: { fixed: true, sticky: true },
         text: (row) => (row.rowType === 'department' ? `${row.department} ${row.userCount} users` : row.department),
         cell: (row) =>
           isGroup(row) ? (
@@ -769,7 +769,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'ID',
         size: 90,
         minSize: 70,
-        meta: { fixed: true, numeric: true, minPx: 70 },
+        meta: { fixed: true, numeric: true },
         text: (row) => (row.rowType === 'department' ? '-' : numberFormatters.recordId.format(row.recordId)),
         cell: (row, text) => (isGroup(row) ? <IndexedText text="-" /> : highlightText(text, rawQuery)),
       },
@@ -778,7 +778,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'User',
         size: 260,
         minSize: 220,
-        meta: { fixed: true, minPx: 220, sticky: true, skeleton: 'user' },
+        meta: { fixed: true, sticky: true, skeleton: 'user' },
         text: (row) => (row.rowType === 'department' ? 'Department Summary' : `@${row.username} ${row.fullName}`),
         cell: (row) =>
           isGroup(row) ? (
@@ -799,7 +799,6 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Email',
         size: 240,
         minSize: 220,
-        meta: { minPx: 220 },
         text: (row) => row.email,
         cell: (row, text) =>
           isGroup(row) ? null : (
@@ -808,15 +807,15 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
             </span>
           ),
       },
-      { key: 'role', header: 'Role', size: 190, minSize: 180, meta: { minPx: 180 }, text: (row) => row.role },
-      { key: 'country', header: 'Country', size: 170, minSize: 160, meta: { minPx: 160 }, text: (row) => row.country },
-      { key: 'city', header: 'City', size: 140, minSize: 130, meta: { minPx: 130 }, text: (row) => row.city },
+      { key: 'role', header: 'Role', size: 190, minSize: 180, text: (row) => row.role },
+      { key: 'country', header: 'Country', size: 170, minSize: 160, text: (row) => row.country },
+      { key: 'city', header: 'City', size: 140, minSize: 130, text: (row) => row.city },
       {
         key: 'status',
         header: 'Status',
         size: 130,
         minSize: 120,
-        meta: { minPx: 120, skeleton: 'pill' },
+        meta: { skeleton: 'pill' },
         text: (row) => (row.rowType === 'department' ? 'Mixed' : row.status),
         cell: (row, text) =>
           isGroup(row) ? (
@@ -830,7 +829,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Plan',
         size: 140,
         minSize: 120,
-        meta: { minPx: 120, skeleton: 'pill' },
+        meta: { skeleton: 'pill' },
         text: (row) => (row.rowType === 'department' ? 'Mixed' : row.plan),
         cell: (row, text) =>
           isGroup(row) ? summary('Mixed') : <span className="pill pill-plan">{highlightText(text, rawQuery)}</span>,
@@ -840,7 +839,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Signup Date',
         size: 150,
         minSize: 130,
-        meta: { minPx: 130, numeric: true },
+        meta: { numeric: true },
         text: (row) => formatDate(row.signupDate),
       },
       {
@@ -848,7 +847,7 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Last Login',
         size: 210,
         minSize: 190,
-        meta: { minPx: 190, numeric: true },
+        meta: { numeric: true },
         text: (row) => formatDateTime(row.lastLoginAt),
       },
       {
@@ -856,7 +855,6 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Website',
         size: 230,
         minSize: 210,
-        meta: { minPx: 210 },
         text: (row) => (row.rowType === 'department' ? '-' : hostOf(row.website)),
         cell: (row, text) =>
           isGroup(row) ? (
@@ -872,7 +870,6 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
         header: 'Profile Link',
         size: 160,
         minSize: 130,
-        meta: { minPx: 130 },
         text: (row) => (row.rowType === 'department' ? '-' : 'Open profile'),
         cell: (row, text) =>
           isGroup(row) ? (
@@ -883,30 +880,30 @@ function App({ rowCount = DEMO_ROWS, deferInitialLoad }: { rowCount?: number; de
             </a>
           ),
       },
-      { key: 'company', header: 'Company', size: 200, minSize: 180, meta: { minPx: 180 }, text: (row) => row.company },
-      { key: 'orders', header: 'Orders', size: 110, minSize: 100, meta: { minPx: 100, numeric: true }, text: num('orders') },
-      { key: 'sessions', header: 'Sessions', size: 120, minSize: 110, meta: { minPx: 110, numeric: true }, text: num('sessions') },
+      { key: 'company', header: 'Company', size: 200, minSize: 180, text: (row) => row.company },
+      { key: 'orders', header: 'Orders', size: 110, minSize: 100, meta: { numeric: true }, text: num('orders') },
+      { key: 'sessions', header: 'Sessions', size: 120, minSize: 110, meta: { numeric: true }, text: num('sessions') },
       {
         key: 'conversionRate',
         header: 'Conv. Rate',
         size: 130,
         minSize: 120,
-        meta: { minPx: 120, numeric: true },
+        meta: { numeric: true },
         text: (row) => `${numberFormatters.conversionRate.format(Number(row.conversionRate))}%`,
       },
-      { key: 'revenue', header: 'Revenue', size: 150, minSize: 130, meta: { minPx: 130, numeric: true }, text: money('revenue') },
-      { key: 'balance', header: 'Balance', size: 150, minSize: 130, meta: { minPx: 130, numeric: true }, text: money('balance') },
-      { key: 'mrr', header: 'MRR', size: 140, minSize: 120, meta: { minPx: 120, numeric: true }, text: money('mrr') },
-      { key: 'arr', header: 'ARR', size: 150, minSize: 130, meta: { minPx: 130, numeric: true }, text: money('arr') },
-      { key: 'expense', header: 'Expense', size: 150, minSize: 130, meta: { minPx: 130, numeric: true }, text: money('expense') },
-      { key: 'score', header: 'Score', size: 100, minSize: 90, meta: { minPx: 90, numeric: true }, text: num('score') },
-      { key: 'ticketsOpen', header: 'Tickets', size: 110, minSize: 100, meta: { minPx: 100, numeric: true }, text: num('ticketsOpen') },
+      { key: 'revenue', header: 'Revenue', size: 150, minSize: 130, meta: { numeric: true }, text: money('revenue') },
+      { key: 'balance', header: 'Balance', size: 150, minSize: 130, meta: { numeric: true }, text: money('balance') },
+      { key: 'mrr', header: 'MRR', size: 140, minSize: 120, meta: { numeric: true }, text: money('mrr') },
+      { key: 'arr', header: 'ARR', size: 150, minSize: 130, meta: { numeric: true }, text: money('arr') },
+      { key: 'expense', header: 'Expense', size: 150, minSize: 130, meta: { numeric: true }, text: money('expense') },
+      { key: 'score', header: 'Score', size: 100, minSize: 90, meta: { numeric: true }, text: num('score') },
+      { key: 'ticketsOpen', header: 'Tickets', size: 110, minSize: 100, meta: { numeric: true }, text: num('ticketsOpen') },
       {
         key: 'renewalDate',
         header: 'Renewal',
         size: 150,
         minSize: 130,
-        meta: { minPx: 130, numeric: true },
+        meta: { numeric: true },
         text: (row) => formatDate(row.renewalDate),
       },
     ]
