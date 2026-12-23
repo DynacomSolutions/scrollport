@@ -4,20 +4,105 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  # Selects the jobs and the tests from the changed files. A release tag runs everything.
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.select.outputs.code }}
+      full: ${{ steps.select.outputs.full }}
+      base: ${{ steps.select.outputs.base }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          IS_TAG: ${{ github.ref_type == 'tag' }}
+        run: |
+          base=$(git merge-base "$BASE" HEAD 2>/dev/null || true)
+          if [ "$IS_TAG" = true ] || [ -z "$base" ]; then
+            code=true; full=true
+          else
+            files=$(git diff --name-only "$base" HEAD)
+            has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
+            code=$(has '^(src|e2e|public|\.github/workflows)/|^(index\.html|LICENSE|[^/]+\.(json|ts))$')
+            full=$(has '^(package(-lock)?\.json|tsconfig\.json|[^/]+\.config\.ts|\.oxlintrc\.json)$|^\.github/workflows/')
+          fi
+          { echo "code=$code"; echo "full=$full"; echo "base=$base"; } | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - run: npm run lint
+      - run: npm run build # with the type check
+      - name: Unit tests of the changed modules
+        if: needs.changes.outputs.full != 'true'
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+        run: npm test -- --changed "$BASE" --passWithNoTests
+      - name: All unit tests
+        if: needs.changes.outputs.full == 'true'
+        run: npm test
+
+  browser:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npx vite build
+      - run: npm run test:browser -- --project ${{ matrix.browser }}
+
+  # The one required check. A job that was not selected counts as passed.
+  ci-gate:
+    needs: [changes, check, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SELECTED: ${{ needs.changes.result }}
+        run: |
+          echo "$RESULTS"
+          [ "$SELECTED" = success ] && ! grep -qE 'failure|cancelled' <<<"$RESULTS"
