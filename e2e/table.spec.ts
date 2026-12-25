@@ -143,3 +143,44 @@ test('a phone shows cards without sideways overflow, and the search works by key
   await expect(page.locator('mark').first()).toHaveText(/berlin/i)
   await page.keyboard.press('Tab')
 })
+
+for (const rows of [10_000, 100_000] as const) {
+  test(`phone viewport (390x844): ${rows.toLocaleString('en-US')} rows have no sideways overflow and reach the last row`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, 'auto', rows === 100_000 ? '' : `&rows=${rows}`)
+    await expect(page.locator('.card-wrap')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+
+    const list = page.locator('.card-groups-virtual')
+    const heights = await list.evaluate((el) => [parseFloat((el as HTMLElement).style.height), el.getBoundingClientRect().height])
+    expect(heights[0]).toBeGreaterThan(0)
+    expect(Math.abs(heights[0] - heights[1])).toBeLessThan(16)
+
+    await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+    await expect
+      .poll(async () => {
+        const visible = await rowsInView(page)
+        return visible.length > 0 ? Math.max(...visible) : -1
+      })
+      .toBeGreaterThanOrEqual(rows - 1)
+  })
+}
+
+for (const mode of ['table', 'card'] as const) {
+  test(`${mode}: DOM node count stays bounded at 100,000 rows`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'bounded DOM proof runs on Chromium')
+    await open(page, mode)
+    const stats = await page.evaluate(() => {
+      const inner = document.querySelector('.table-inner, .card-groups-virtual')!
+      return {
+        totalElements: document.querySelectorAll('*').length,
+        listElements: inner.querySelectorAll('*').length,
+        renderedRows: inner.querySelectorAll('[data-row]').length,
+      }
+    })
+    console.log(`[dom-proof][${mode}]`, JSON.stringify(stats))
+    expect(stats.renderedRows).toBeGreaterThan(0)
+    expect(stats.renderedRows).toBeLessThan(500)
+    expect(stats.totalElements).toBeLessThan(5_000)
+  })
+}
