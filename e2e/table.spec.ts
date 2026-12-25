@@ -37,15 +37,11 @@ test('the browser reveals hidden text', async ({ page }) => {
   expect(await page.evaluate(() => 'onbeforematch' in HTMLElement.prototype)).toBe(true)
 })
 
-// Default poll timeout on Chromium and Firefox; WebKitGTK CI needs extra margin for 100k-row layout settles.
-const rowPollOptions = (browserName: string) => (browserName === 'webkit' ? { timeout: 15_000 } : undefined)
+// Default poll timeout on Chromium and Firefox; WebKitGTK CI needs extra margin for slower main-thread layout at 100k rows.
+const rowPollOptions = (browserName: string) => (browserName === 'webkit' ? { timeout: 30_000 } : undefined)
 
 for (const mode of ['table', 'card'] as const) {
   test(`${mode}: 100,000 rows have a place, and the last one is in reach`, async ({ page, browserName }) => {
-    test.fixme(
-      browserName === 'webkit' && mode === 'card',
-      'WebKit single scrollTo(0, scrollHeight) stops short at 100k cards after card measurement grows scrollHeight (see run 51859815287: scrollTop=9999175 vs scrollHeight=10000010)',
-    )
     await open(page, mode)
     const list = page.locator('.table-inner, .card-groups-virtual')
     const heights = await list.evaluate((el) => [parseFloat((el as HTMLElement).style.height), el.getBoundingClientRect().height])
@@ -56,10 +52,6 @@ for (const mode of ['table', 'card'] as const) {
   })
 
   test(`${mode}: a hit in a hidden row draws the row and shows it`, async ({ page, browserName }) => {
-    test.fixme(
-      browserName === 'webkit' && mode === 'card',
-      'WebKit single scrollIntoView stops short at 100k cards (see run 51859815287: scrollTop=9999175 vs scrollHeight=10000010)',
-    )
     await open(page, mode)
     // The browser sends this event for a match in hidden text, then it scrolls to the match.
     await page.evaluate(() => {
