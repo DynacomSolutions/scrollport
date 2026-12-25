@@ -212,7 +212,7 @@ Version 2 replaced the foreground index text overlay with synchronous `beforemat
 | Desktop Chrome (headful, Linux Xvfb) | Verified (selected paths) | Headful Chrome 156, on an earlier build, at 5,000 and 100,000 rows: far queries, off-screen columns, two-line user cells, monotonic Next/Back, and Escape. CI runs the layout, focus and reveal suite in Chromium. Wrap-around direction, paste replacement and memory at 100,000 rows need a headful check of this build. |
 | Desktop Firefox | Verified (without the find bar) | Firefox 160 at 100,007 rows, with `window.find`: all cards in reach, a far hit draws and shows its row, and the audit is exact. CI runs the same suite in Firefox. The find bar itself needs a manual check. |
 | Desktop Edge | Not tested | Shares Blink engine ancestry with Chrome, but not verified directly. |
-| Safari and iOS WebKit | Not tested | `hidden="until-found"` and `beforematch` support and reveal timing are not verified. |
+| Safari and iOS WebKit | CI tested (synthetic `beforematch`, layout) | CI runs Playwright WebKit (`Desktop Safari`): synthetic `beforematch`, `'onbeforematch' in HTMLElement.prototype`, `?demo=grid` (100k rows and `390x844`), and table/card layout checks. Real native Find bar and `window.find` are not tested. Three 100k card single-jump scroll cases are marked `test.fixme` on WebKit where `scrollTo`/`scrollIntoView` stops short after variable-height card measurement grows `scrollHeight`. |
 | Android and small screens | Unit tested (390px jsdom) | Narrow-screen card view is flattened, virtualised, and indexed in jsdom tests at 390px; real mobile device memory and browser Find runs remain to verify. |
 
 ## Known limits
@@ -238,7 +238,7 @@ npm run build         # with the type check
 npm run test:browser  # Playwright, on the build in dist/
 ```
 
-CI selects the jobs and unit tests from the changed files. The browser suite runs in Chromium and Firefox. A `v*` tag runs everything. `ci-gate` is the one check to require on `main`.
+CI selects the jobs and unit tests from the changed files. The browser suite runs in Chromium, Firefox, and WebKit. A `v*` tag runs everything. `ci-gate` is the one check to require on `main`.
 
 ## Licence
 

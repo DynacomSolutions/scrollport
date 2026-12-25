@@ -93,6 +93,7 @@ test('grid: DOM node count stays bounded at 100,000 rows', async ({ page, browse
     }
   })
   console.log('[dom-proof][grid]', JSON.stringify(stats))
+  expect(stats.chunks).toBe(Math.ceil(100_000 / 64))
   expect(stats.renderedRows).toBeGreaterThan(0)
   expect(stats.renderedRows).toBeLessThan(500)
   expect(stats.totalElements - stats.chunks).toBeLessThan(5_000)
