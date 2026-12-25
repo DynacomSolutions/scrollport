@@ -21,6 +21,7 @@ export class ScrollScale {
   private last = 0
   private total = 0
   private view = 0
+  private pinnedToBottom = false
 
   /** `onShift` draws the rows at the new shift. With `sync`, it must do so before it returns. */
   constructor(private readonly onShift: (shift: ScrollShift, sync: boolean) => void) {}
@@ -33,6 +34,7 @@ export class ScrollScale {
   setSize(total: number, view: number): boolean {
     this.total = total
     this.view = view
+    if (total === 0) this.pinnedToBottom = false
     const before = this.shift
     if (!this.scaled) this.setPage(0, false)
     else if (this.shift.offset > total - MAX_SCROLL_HEIGHT) this.setPage(Infinity, false)
@@ -59,13 +61,17 @@ export class ScrollScale {
   /** The page scrolled to `top`. Returns the position in the list. */
   onScroll(el: HTMLElement): number {
     const top = Math.max(0, el.scrollTop)
-    const distance = Math.abs(top - this.last)
+    const prev = this.last
+    const distance = Math.abs(top - prev)
     this.last = top
+    const maxTop = ScrollScale.heightOf(this.total, this.shift) - this.view
+    if (this.view > 0 && maxTop > 0 && top >= maxTop - 2) this.pinnedToBottom = true
+    else if (top < prev - 1) this.pinnedToBottom = false
     if (!this.scaled) return top
     const position = top + this.shift.offset
     if (this.keep && position >= this.keep[0] - this.view && position <= this.keep[1]) return position
     if (distance > this.jumpDistance()) {
-      const atBottom = top >= ScrollScale.heightOf(this.total, this.shift) - this.view - 1
+      const atBottom = top >= maxTop - 1
       const page = Math.floor((top / (MAX_SCROLL_HEIGHT - this.view)) * this.pageCount())
       this.setPage(atBottom ? Infinity : page, true)
       return Math.min(top + this.shift.offset, this.total - this.view)
@@ -78,8 +84,28 @@ export class ScrollScale {
     return position
   }
 
+  /** Keep the scroller at the bottom when dynamic item measurement grows the list after a jump to the end. */
+  followBottom(el: HTMLElement): boolean {
+    if (!this.pinnedToBottom || this.total <= 0 || this.view <= 0 || this.keep) return false
+    const target = Math.max(0, this.total - this.view)
+    if (this.scaled) {
+      const beforeOffset = this.shift.offset
+      this.setPage(Infinity, false)
+      const top = Math.max(0, target - this.shift.offset)
+      if (this.shift.offset === beforeOffset && Math.abs(el.scrollTop - top) <= 1) return false
+      this.write(el, top)
+      return true
+    }
+    const rawMax = el.scrollHeight - el.clientHeight
+    const desired = Number.isFinite(rawMax) ? Math.max(target, Math.max(0, rawMax)) : target
+    if (Math.abs(el.scrollTop - desired) <= 1) return false
+    this.write(el, desired)
+    return true
+  }
+
   /** Scroll the page to a position in the list. */
   scrollTo(el: HTMLElement, position: number, behavior?: ScrollBehavior) {
+    if (position < this.positionOf(el) - 1) this.pinnedToBottom = false
     if (!this.scaled) {
       if (typeof el.scrollTo === 'function') el.scrollTo({ top: position, behavior })
       else el.scrollTop = position
@@ -91,6 +117,7 @@ export class ScrollScale {
 
   /** Make sure that a list position has a place in the page, before the browser scrolls to it. */
   reveal(el: HTMLElement, position: number) {
+    this.pinnedToBottom = false
     if (this.scaled && this.show(position)) this.write(el, position - this.shift.offset)
   }
 

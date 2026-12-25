@@ -95,4 +95,82 @@ describe('ScrollScale', () => {
     expect(scale.setSize(1000, VIEW)).toBe(true)
     expect(scale.shift.offset).toBe(0)
   })
+
+  it('stays pinned to the bottom when an unscaled list grows after jumping to the end', () => {
+    const initial = 2_900_000
+    const grown = 2_902_100
+    let total = initial
+    const scale = new ScrollScale(() => {})
+    scale.setSize(total, VIEW)
+    let top = 0
+    const el = {
+      get scrollTop() {
+        return top
+      },
+      set scrollTop(value: number) {
+        top = Math.min(Math.max(0, value), total - VIEW)
+      },
+      get scrollHeight() {
+        return total
+      },
+      get clientHeight() {
+        return VIEW
+      },
+    } as HTMLElement
+
+    // Single jump to the bottom before cards are measured.
+    el.scrollTop = el.scrollHeight
+    expect(scale.onScroll(el)).toBe(initial - VIEW)
+
+    // Cards measure taller than the estimate and total height grows.
+    total = grown
+    scale.setSize(total, VIEW)
+    expect(scale.followBottom(el)).toBe(true)
+    expect(scale.positionOf(el)).toBe(grown - VIEW)
+    expect(scale.followBottom(el)).toBe(false)
+
+    // Scrolling up clears the bottom pin so growth no longer moves the viewport.
+    el.scrollTop -= 500
+    expect(scale.onScroll(el)).toBe(grown - VIEW - 500)
+    total = grown + 1000
+    scale.setSize(total, VIEW)
+    expect(scale.followBottom(el)).toBe(false)
+    expect(scale.positionOf(el)).toBe(grown - VIEW - 500)
+  })
+
+  it('stays pinned to the bottom when a scaled list grows after jumping to the end', () => {
+    const initial = 29_000_000
+    const grown = 29_001_108
+    let total = initial
+    const scale = new ScrollScale(() => {})
+    scale.setSize(total, VIEW)
+    let top = 0
+    const el = {
+      get scrollTop() {
+        return top
+      },
+      set scrollTop(value: number) {
+        top = Math.min(Math.max(0, value), ScrollScale.heightOf(total, scale.shift) - VIEW)
+      },
+    } as HTMLElement
+
+    // Single jump to the bottom before cards are measured.
+    el.scrollTop = Infinity
+    expect(scale.onScroll(el)).toBe(initial - VIEW)
+    expect(scale.shift.atEnd).toBe(true)
+
+    // Measured cards grow the list past the initial total.
+    total = grown
+    scale.setSize(total, VIEW)
+    expect(scale.followBottom(el)).toBe(true)
+    expect(ScrollScale.heightOf(total, scale.shift)).toBe(MAX_SCROLL_HEIGHT)
+    expect(scale.positionOf(el)).toBe(grown - VIEW)
+    expect(scale.followBottom(el)).toBe(false)
+
+    // reveal() (native Ctrl+F) clears the bottom pin.
+    scale.reveal(el, 15_000_000)
+    total = grown + 1000
+    scale.setSize(total, VIEW)
+    expect(scale.followBottom(el)).toBe(false)
+  })
 })

@@ -20,7 +20,9 @@ export function useScrollScale(ref: RefObject<HTMLDivElement | null>) {
       /** Tell the scale about a new size, and the virtualiser about the new position. Call it in a layout effect. */
       resize(total: number, view: number) {
         const el = ref.current
-        if (scale.setSize(total, view) && el) report?.(scale.positionOf(el), false)
+        const shifted = scale.setSize(total, view)
+        const followed = el ? scale.followBottom(el) : false
+        if ((shifted || followed) && el) report?.(scale.positionOf(el), false)
       },
       virtual: {
         getScrollElement: () => ref.current,

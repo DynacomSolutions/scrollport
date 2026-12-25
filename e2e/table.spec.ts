@@ -164,10 +164,6 @@ for (const rows of [10_000, 100_000] as const) {
   })
 
   test(`phone viewport (390x844): ${rows.toLocaleString('en-US')} rows reach the last row on a single jump`, async ({ page, browserName }) => {
-    test.fixme(
-      true,
-      'Single scrollTo(0, scrollHeight) stops short of rows + 6 across Chromium, Firefox, and WebKit at 390x844 because measured card height exceeds CARD_ESTIMATE_HEIGHT (280px) (run 51862951243: Chromium got [10002, 10003], WebKit got [10004, 10005] for 10006)',
-    )
     await page.setViewportSize({ width: 390, height: 844 })
     await open(page, 'auto', rows === 100_000 ? '' : `&rows=${rows}`)
     await expect(page.locator('.card-wrap')).toBeVisible()
