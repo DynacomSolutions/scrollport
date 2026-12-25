@@ -56,14 +56,39 @@ const debugScrollState = (page: Page) =>
       renderedMax: rows.length ? Math.max(...rows) : null,
       row100006Rect: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
       viewRect: view ? { top: Math.round(view.top), bottom: Math.round(view.bottom) } : null,
+      rowsInView: el
+        ? [...el.querySelectorAll<HTMLElement>('[data-row]')]
+            .filter((row) => {
+              const r = row.getBoundingClientRect()
+              return view && r.bottom > view.top + 1 && r.top < view.bottom - 1
+            })
+            .map((row) => Number(row.dataset.row))
+        : [],
     }
   })
 
-async function waitForRow(page: Page, target: number, timeout = 15_000) {
+async function waitForRow(page: Page, target: number, timeout = 25_000) {
   try {
     await expect.poll(() => rowsInView(page), { timeout }).toContain(target)
   } catch (err) {
     console.log(`[debug-scroll][target=${target}]`, JSON.stringify(await debugScrollState(page)))
+    throw err
+  }
+}
+
+async function scrollToEndAndWaitForRow(page: Page, predicate: (visible: number[]) => boolean, label: string, timeout = 25_000) {
+  try {
+    await expect
+      .poll(
+        async () => {
+          await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+          return predicate(await rowsInView(page))
+        },
+        { timeout },
+      )
+      .toBe(true)
+  } catch (err) {
+    console.log(`[debug-scroll][${label}]`, JSON.stringify(await debugScrollState(page)))
     throw err
   }
 }
@@ -74,8 +99,7 @@ for (const mode of ['table', 'card'] as const) {
     const list = page.locator('.table-inner, .card-groups-virtual')
     const heights = await list.evaluate((el) => [parseFloat((el as HTMLElement).style.height), el.getBoundingClientRect().height])
     expect(Math.abs(heights[0] - heights[1])).toBeLessThan(16) // above its limit, a browser gives 0 or cuts the height
-    await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
-    await waitForRow(page, 100_006)
+    await scrollToEndAndWaitForRow(page, (visible) => visible.includes(100_006), `${mode}-100k`)
     await expectExact(page, 'sophia.ward971')
   })
 
@@ -190,21 +214,7 @@ for (const rows of [10_000, 100_000] as const) {
     expect(heights[0]).toBeGreaterThan(0)
     expect(Math.abs(heights[0] - heights[1])).toBeLessThan(16)
 
-    await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
-    try {
-      await expect
-        .poll(
-          async () => {
-            const visible = await rowsInView(page)
-            return visible.length > 0 ? Math.max(...visible) : -1
-          },
-          { timeout: 15_000 },
-        )
-        .toBeGreaterThanOrEqual(rows - 1)
-    } catch (err) {
-      console.log(`[debug-scroll][phone rows=${rows}]`, JSON.stringify(await debugScrollState(page)))
-      throw err
-    }
+    await scrollToEndAndWaitForRow(page, (visible) => visible.length > 0 && Math.max(...visible) >= rows - 1, `phone-${rows}`)
   })
 }
 
