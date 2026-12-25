@@ -37,6 +37,37 @@ test('the browser reveals hidden text', async ({ page }) => {
   expect(await page.evaluate(() => 'onbeforematch' in HTMLElement.prototype)).toBe(true)
 })
 
+const debugScrollState = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.table-wrap, .card-wrap')
+    const list = document.querySelector<HTMLElement>('.table-inner, .card-groups-virtual')
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-row]')].map((r) => Number(r.dataset.row))
+    const row100006 = document.querySelector<HTMLElement>('[data-row="100006"]')
+    const view = el?.getBoundingClientRect()
+    const box = row100006?.getBoundingClientRect()
+    return {
+      scrollTop: el?.scrollTop,
+      scrollHeight: el?.scrollHeight,
+      clientHeight: el?.clientHeight,
+      listStyleHeight: list?.style.height,
+      listRectHeight: list?.getBoundingClientRect().height,
+      renderedCount: rows.length,
+      renderedMin: rows.length ? Math.min(...rows) : null,
+      renderedMax: rows.length ? Math.max(...rows) : null,
+      row100006Rect: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
+      viewRect: view ? { top: Math.round(view.top), bottom: Math.round(view.bottom) } : null,
+    }
+  })
+
+async function waitForRow(page: Page, target: number, timeout = 15_000) {
+  try {
+    await expect.poll(() => rowsInView(page), { timeout }).toContain(target)
+  } catch (err) {
+    console.log(`[debug-scroll][target=${target}]`, JSON.stringify(await debugScrollState(page)))
+    throw err
+  }
+}
+
 for (const mode of ['table', 'card'] as const) {
   test(`${mode}: 100,000 rows have a place, and the last one is in reach`, async ({ page }) => {
     await open(page, mode)
@@ -44,7 +75,7 @@ for (const mode of ['table', 'card'] as const) {
     const heights = await list.evaluate((el) => [parseFloat((el as HTMLElement).style.height), el.getBoundingClientRect().height])
     expect(Math.abs(heights[0] - heights[1])).toBeLessThan(16) // above its limit, a browser gives 0 or cuts the height
     await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
-    await expect.poll(() => rowsInView(page), { timeout: 15_000 }).toContain(100_006)
+    await waitForRow(page, 100_006)
     await expectExact(page, 'sophia.ward971')
   })
 
@@ -58,7 +89,7 @@ for (const mode of ['table', 'card'] as const) {
       chunk.dispatchEvent(new Event('beforematch', { bubbles: true }))
       document.querySelector('[data-row="100006"]')!.scrollIntoView({ block: 'center' })
     })
-    await expect.poll(() => rowsInView(page), { timeout: 15_000 }).toContain(100_006)
+    await waitForRow(page, 100_006)
     await expectExact(page, 'sophia.ward971')
   })
 }
@@ -160,15 +191,20 @@ for (const rows of [10_000, 100_000] as const) {
     expect(Math.abs(heights[0] - heights[1])).toBeLessThan(16)
 
     await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
-    await expect
-      .poll(
-        async () => {
-          const visible = await rowsInView(page)
-          return visible.length > 0 ? Math.max(...visible) : -1
-        },
-        { timeout: 15_000 },
-      )
-      .toBeGreaterThanOrEqual(rows - 1)
+    try {
+      await expect
+        .poll(
+          async () => {
+            const visible = await rowsInView(page)
+            return visible.length > 0 ? Math.max(...visible) : -1
+          },
+          { timeout: 15_000 },
+        )
+        .toBeGreaterThanOrEqual(rows - 1)
+    } catch (err) {
+      console.log(`[debug-scroll][phone rows=${rows}]`, JSON.stringify(await debugScrollState(page)))
+      throw err
+    }
   })
 }
 
