@@ -15,12 +15,17 @@ export function useScrollScale(ref: RefObject<HTMLDivElement | null>) {
   const connection = useMemo(() => {
     const scale = new ScrollScale((next, sync) => (sync ? flushSync(() => setShift(next)) : setShift(next)))
     let report: OnOffset | null = null
+    let prevModel: unknown = null
     return {
       scale,
       /** Tell the scale about a new size, and the virtualiser about the new position. Call it in a layout effect. */
-      resize(total: number, view: number) {
+      resize(total: number, view: number, followModel: unknown = null) {
         const el = ref.current
-        if (scale.setSize(total, view) && el) report?.(scale.positionOf(el), false)
+        if (followModel === null || followModel !== prevModel) scale.releasePin()
+        prevModel = followModel
+        const shifted = scale.setSize(total, view)
+        const followed = followModel !== null && el ? scale.followBottom(el) : false
+        if ((shifted || followed) && el) report?.(scale.positionOf(el), false)
       },
       virtual: {
         getScrollElement: () => ref.current,
@@ -46,7 +51,10 @@ export function useScrollScale(ref: RefObject<HTMLDivElement | null>) {
         },
         scrollToFn: (offset: number, options: { adjustments?: number; behavior?: ScrollBehavior }, instance: ListVirtualizer) => {
           const el = instance.scrollElement
-          if (el) scale.scrollTo(el, offset + (options.adjustments ?? 0), options.behavior)
+          if (!el) return
+          // Keep the scroller pinned to the bottom when dynamic item measurement adjusts items above.
+          if (options.adjustments && scale.shouldFollowBottom(el)) return
+          scale.scrollTo(el, offset + (options.adjustments ?? 0), options.behavior)
         },
       },
     }

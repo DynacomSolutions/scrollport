@@ -40,6 +40,23 @@ test('the browser reveals hidden text', async ({ page }) => {
 // Default poll timeout on Chromium and Firefox; WebKitGTK CI needs extra margin for slower main-thread layout at 100k rows.
 const rowPollOptions = (browserName: string) => (browserName === 'webkit' ? { timeout: 30_000 } : undefined)
 
+test('expanding the last group from the bottom keeps scroll position near the group', async ({ page }) => {
+  await open(page, 'table', '&rows=300')
+  await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  const overlayToggle = page.locator('.department-sticky-overlay .group-toggle')
+  await expect(overlayToggle).toBeVisible()
+  await overlayToggle.click()
+  const lastToggle = page.locator('[data-row] .group-toggle').last()
+  await expect(lastToggle).toHaveAttribute('aria-expanded', 'false')
+  await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  const before = await scroller(page).evaluate((el) => el.scrollTop)
+  await lastToggle.click()
+  await expect(lastToggle).toHaveAttribute('aria-expanded', 'true')
+  await page.waitForTimeout(200)
+  const after = await scroller(page).evaluate((el) => el.scrollTop)
+  expect(after).toBeLessThanOrEqual(before + 4)
+})
+
 for (const mode of ['table', 'card'] as const) {
   test(`${mode}: 100,000 rows have a place, and the last one is in reach`, async ({ page, browserName }) => {
     await open(page, mode)
@@ -164,10 +181,6 @@ for (const rows of [10_000, 100_000] as const) {
   })
 
   test(`phone viewport (390x844): ${rows.toLocaleString('en-US')} rows reach the last row on a single jump`, async ({ page, browserName }) => {
-    test.fixme(
-      true,
-      'Single scrollTo(0, scrollHeight) stops short of rows + 6 across Chromium, Firefox, and WebKit at 390x844 because measured card height exceeds CARD_ESTIMATE_HEIGHT (280px) (run 51862951243: Chromium got [10002, 10003], WebKit got [10004, 10005] for 10006)',
-    )
     await page.setViewportSize({ width: 390, height: 844 })
     await open(page, 'auto', rows === 100_000 ? '' : `&rows=${rows}`)
     await expect(page.locator('.card-wrap')).toBeVisible()
