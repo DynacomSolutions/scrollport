@@ -309,3 +309,221 @@ describe('VirtualGridTable: findings of the audit', () => {
     expect(audit.total).toBe(11)
   })
 })
+
+describe('VirtualGridTable: bottom-pin safeguards (mo-bxgcqk)', () => {
+  type Item = { id: string; name: string; subRows?: Item[] }
+  const VIEW = 640
+  const flat = (count: number, prefix = 'r'): Item[] =>
+    Array.from({ length: count }, (_, i) => ({ id: `${prefix}${i}`, name: `${prefix}name${i}` }))
+  const itemColumns: ColumnDef<Item>[] = [
+    {
+      accessorKey: 'name',
+      header: 'Name',
+      size: 200,
+      cell: ({ row }) =>
+        row.original.subRows ? (
+          <button type="button" className="tg" onClick={row.getToggleExpandedHandler()}>
+            {row.original.name}
+          </button>
+        ) : (
+          <span>{row.original.name}</span>
+        ),
+    },
+  ]
+
+  let root: Root
+  let el: HTMLDivElement
+  const tops = new WeakMap<Element, number>()
+  const isWrap = (node: Element) => node.classList.contains('table-wrap') || node.classList.contains('card-wrap')
+  const heightOf = (node: Element) => parseFloat((node.querySelector('.table-inner, .card-groups-virtual') as HTMLElement)?.style.height || '0') || 0
+  let cardHeight = 500
+
+  beforeAll(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        els = new Set<Element>()
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(node: Element) {
+          if (this.els.has(node)) return
+          this.els.add(node)
+          setTimeout(() => {
+            if (this.els.has(node) && node.isConnected) {
+              act(() => {
+                this.cb(
+                  [{ target: node, borderBoxSize: [{ inlineSize: 1000, blockSize: (node as HTMLElement).offsetHeight }] } as unknown as ResizeObserverEntry],
+                  this as unknown as ResizeObserver,
+                )
+              })
+            }
+          }, 1)
+        }
+        unobserve(node: Element) {
+          this.els.delete(node)
+        }
+        disconnect() {
+          this.els.clear()
+        }
+      },
+    )
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('card-virtual-item') ? cardHeight : VIEW
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 1000 })
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1000 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => VIEW })
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isWrap(this) ? Math.max(VIEW, heightOf(this)) : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const max = Math.max(0, Math.max(VIEW, heightOf(this)) - VIEW)
+        const v = Math.min(Math.max(0, tops.get(this) ?? 0), max)
+        tops.set(this, v)
+        return v
+      },
+      set(this: HTMLElement, value: number) {
+        const max = Math.max(0, Math.max(VIEW, heightOf(this)) - VIEW)
+        tops.set(this, Math.min(Math.max(0, value), max))
+      },
+    })
+    ;(HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function (this: HTMLElement, a: ScrollToOptions | number, b?: number) {
+      const top = typeof a === 'object' ? a.top : b
+      if (top !== undefined) this.scrollTop = top
+    }
+  })
+
+  beforeEach(() => {
+    cardHeight = 500
+    el = document.createElement('div')
+    document.body.append(el)
+    root = createRoot(el)
+    if (typeof localStorage?.clear === 'function') localStorage.clear()
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    el.remove()
+    if (typeof localStorage?.clear === 'function') localStorage.clear()
+  })
+
+  const wrap = () => el.querySelector<HTMLElement>('.table-wrap, .card-wrap')!
+  const settle = async (fireScroll = true) => {
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        if (fireScroll) wrap().dispatchEvent(new Event('scroll'))
+        await new Promise((r) => setTimeout(r, 5))
+      })
+    }
+  }
+  const draw = async (props: Partial<ComponentProps<typeof VirtualGridTable<Item>>> & { data: Item[]; tableId?: string }) => {
+    await act(async () => {
+      root.render(
+        <VirtualGridTable<Item>
+          tableId={props.tableId ?? 'bp'}
+          columns={itemColumns}
+          getRowId={(r) => r.id}
+          getSubRows={(r) => r.subRows}
+          nativeFind
+          {...props}
+        />,
+      )
+    })
+    await settle(false)
+  }
+  const jumpEnd = async () => {
+    await act(async () => {
+      wrap().scrollTop = wrap().scrollHeight
+      wrap().dispatchEvent(new Event('scroll'))
+    })
+    await settle()
+  }
+
+  it.each(['table', 'card'] as const)('H1: expanding the last group in %s mode keeps scroll position and focus', async (mode) => {
+    const groups = [
+      { id: 'g0', name: 'G0', subRows: flat(300, 'a') },
+      { id: 'g1', name: 'G1', subRows: flat(500, 'b') },
+    ]
+    await draw({
+      tableId: `bp-expand-${mode}`,
+      data: groups,
+      displayMode: mode,
+      autoExpandedRowIds: ['g0'],
+      isSubheaderRow: (r) => Boolean(r.original.subRows),
+    })
+    await jumpEnd()
+    const before = wrap().scrollTop
+    const toggle = [...el.querySelectorAll<HTMLElement>('.tg')].pop()!
+    const label = toggle.textContent
+    toggle.focus()
+    await act(async () => toggle.click())
+    await settle()
+    expect(Math.abs(wrap().scrollTop - before)).toBeLessThanOrEqual(cardHeight)
+    expect(document.activeElement?.textContent).toBe(label)
+  })
+
+  it('H1: appending rows, clearing a filter, and reloading with more rows do not jump to the new bottom', async () => {
+    // Append / load-more
+    let count = 500
+    await draw({ data: flat(count), displayMode: 'table' })
+    await jumpEnd()
+    const beforeAppend = wrap().scrollTop
+    count = 1000
+    await draw({ data: flat(count), displayMode: 'table' })
+    await settle()
+    expect(wrap().scrollTop).toBe(beforeAppend)
+
+    // Filter then clear
+    await draw({ data: flat(300), displayMode: 'table' })
+    await settle()
+    const filteredTop = wrap().scrollTop
+    await draw({ data: flat(2000), displayMode: 'table' })
+    await settle()
+    expect(wrap().scrollTop).toBe(filteredTop)
+
+    // Reload with more rows
+    await draw({ data: flat(500), displayMode: 'table' })
+    await jumpEnd()
+    const beforeReload = wrap().scrollTop
+    await draw({ data: [], isLoading: true, displayMode: 'table' })
+    await draw({ data: flat(900), displayMode: 'table' })
+    await settle()
+    expect(wrap().scrollTop).toBe(beforeReload)
+  })
+
+  it('M1: programmatic scrollTop = 0 before scroll event is not overwritten back to the bottom', async () => {
+    await draw({ data: flat(500), displayMode: 'table' })
+    await jumpEnd()
+    wrap().scrollTop = 0
+    await draw({ data: flat(900), displayMode: 'table' })
+    await settle()
+    expect(wrap().scrollTop).toBe(0)
+  })
+
+  it('M2: card mode reaches the last row after a mid-list find hit followed by a single jump to the end', async () => {
+    const n = 2000
+    await draw({ data: flat(n), displayMode: 'card' })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300))
+    })
+    const chunks = el.querySelectorAll('[data-sp-chunk]:not([data-sp-row])')
+    const mid = chunks[Math.floor(chunks.length / 2)]
+    await act(async () => {
+      mid.removeAttribute('hidden')
+      mid.dispatchEvent(new Event('beforematch', { bubbles: true }))
+    })
+    await settle()
+    await jumpEnd()
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-row]')].map((node) => Number(node.dataset.row))
+    expect(rows).toContain(n - 1)
+  })
+})

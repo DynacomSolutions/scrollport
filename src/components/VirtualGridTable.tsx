@@ -291,10 +291,13 @@ export function VirtualGridTable<TData extends object>({
   const offset = isScaled ? shift.offset : 0
   const listHeight = isLoading ? lastHeightRef.current : ScrollScale.heightOf(liveHeight, shift)
   useBrowserLayoutEffect(() => {
-    if (isLoading) return
+    if (isLoading) {
+      scale.releasePin()
+      return
+    }
     lastHeightRef.current = listHeight
-    resizeScale(liveHeight, viewHeight)
-  }, [isLoading, listHeight, liveHeight, viewHeight, resizeScale])
+    resizeScale(liveHeight, viewHeight, isCardMode ? rows : null)
+  }, [isLoading, listHeight, liveHeight, viewHeight, isCardMode, rows, resizeScale, scale])
 
   useEffect(() => (scrollerRef.current ? watchFastScroll(scrollerRef.current) : undefined), [])
 
