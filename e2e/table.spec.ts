@@ -168,34 +168,7 @@ for (const rows of [10_000, 100_000] as const) {
     await open(page, 'auto', rows === 100_000 ? '' : `&rows=${rows}`)
     await expect(page.locator('.card-wrap')).toBeVisible()
     await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
-    try {
-      await expect.poll(() => rowsInView(page), rowPollOptions(browserName)).toContain(rows + 6)
-    } catch (err) {
-      const diag = await scroller(page).evaluate((el) => {
-        const list = el.querySelector('.card-groups-virtual') as HTMLElement | null
-        const view = el.getBoundingClientRect()
-        const cards = [...el.querySelectorAll<HTMLElement>('[data-row]')].map((c) => {
-          const r = c.getBoundingClientRect()
-          return {
-            row: Number(c.dataset.row),
-            top: Math.round(r.top - view.top),
-            bottom: Math.round(r.bottom - view.top),
-            h: Math.round(r.height),
-            transform: c.style.transform,
-          }
-        })
-        return {
-          scrollTop: el.scrollTop,
-          scrollHeight: el.scrollHeight,
-          clientHeight: el.clientHeight,
-          listStyleHeight: list?.style.height,
-          listRectHeight: list?.getBoundingClientRect().height,
-          cards,
-        }
-      })
-      console.log(`[diag][${browserName}][${rows}]`, JSON.stringify(diag))
-      throw err
-    }
+    await expect.poll(() => rowsInView(page), rowPollOptions(browserName)).toContain(rows + 6)
   })
 }
 

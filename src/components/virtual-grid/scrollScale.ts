@@ -30,6 +30,10 @@ export class ScrollScale {
     return this.total > MAX_SCROLL_HEIGHT
   }
 
+  get isPinnedToBottom(): boolean {
+    return this.pinnedToBottom
+  }
+
   /** The size of the list or the view changed. Returns whether the shift had to change with it. */
   setSize(total: number, view: number): boolean {
     this.total = total

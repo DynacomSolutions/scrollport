@@ -48,7 +48,10 @@ export function useScrollScale(ref: RefObject<HTMLDivElement | null>) {
         },
         scrollToFn: (offset: number, options: { adjustments?: number; behavior?: ScrollBehavior }, instance: ListVirtualizer) => {
           const el = instance.scrollElement
-          if (el) scale.scrollTo(el, offset + (options.adjustments ?? 0), options.behavior)
+          if (!el) return
+          // Keep the scroller pinned to the bottom when dynamic item measurement adjusts items above.
+          if (options.adjustments && scale.isPinnedToBottom) return
+          scale.scrollTo(el, offset + (options.adjustments ?? 0), options.behavior)
         },
       },
     }

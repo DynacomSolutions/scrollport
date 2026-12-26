@@ -172,5 +172,16 @@ describe('ScrollScale', () => {
     total = grown + 1000
     scale.setSize(total, VIEW)
     expect(scale.followBottom(el)).toBe(false)
+    expect(scale.isPinnedToBottom).toBe(false)
+  })
+
+  it('tracks isPinnedToBottom across jump, scroll up, and setSize(0, 0)', () => {
+    const { scale, el } = setup(2_900_000)
+    expect(scale.isPinnedToBottom).toBe(false)
+    el.scrollTop = 2_900_000
+    scale.onScroll(el)
+    expect(scale.isPinnedToBottom).toBe(true)
+    scale.setSize(0, 0)
+    expect(scale.isPinnedToBottom).toBe(false)
   })
 })
