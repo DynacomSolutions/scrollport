@@ -43,8 +43,10 @@ const rowPollOptions = (browserName: string) => (browserName === 'webkit' ? { ti
 test('expanding the last group from the bottom keeps scroll position near the group', async ({ page }) => {
   await open(page, 'table', '&rows=300')
   await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  const overlayToggle = page.locator('.department-sticky-overlay .group-toggle')
+  await expect(overlayToggle).toBeVisible()
+  await overlayToggle.click()
   const lastToggle = page.locator('[data-row] .group-toggle').last()
-  await lastToggle.click()
   await expect(lastToggle).toHaveAttribute('aria-expanded', 'false')
   await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
   const before = await scroller(page).evaluate((el) => el.scrollTop)
